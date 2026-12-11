@@ -1,0 +1,14 @@
+# Field Station 32
+
+[Open the emulator in your browser](https://imperishableneet.github.io/field-station-32/) · [Download the offline emulator](https://github.com/ImperishableNEET/field-station-32/releases/latest)
+
+Field Station 32 is a software emulator and cartridge SDK for a fictional dev kit. It implements the monitor ROM, CPU, video registers, software rasterizer, relief plane, indexed display and battery-backed cartridge storage.
+
+Open the emulator and choose a local `.fc32` cartridge. The games also have their own browser launchers and cartridge downloads.
+
+- [Theseus Field Copy](https://imperishableneet.github.io/theseus-field-copy/) · [Cartridge](https://github.com/ImperishableNEET/theseus-field-copy/releases/latest/download/theseus.fc32)
+- [FS32 Doom](https://imperishableneet.github.io/fs32-doom/) · [Cartridge](https://github.com/ImperishableNEET/fs32-doom/releases/latest/download/iwad.fc32)
+
+Build the offline emulator with `python -B machine/build_portable.py Field-Station-32.html --launcher`. To run from source, serve this folder over HTTP and open `emulator.html`. Cartridge developers can start with the [machine reference](machine/MACHINE.md) and [contour register notes](machine/CONTOUR.md).
+
+The bundled interpreter and parser retain their [upstream licenses](machine/vendor/). No project-wide reuse license has been granted.
