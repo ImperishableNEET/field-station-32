@@ -2,6 +2,8 @@
 
 [Open the emulator in your browser](https://imperishableneet.github.io/field-station-32/) · [Download the offline emulator](https://github.com/ImperishableNEET/field-station-32/releases/latest)
 
+![Field Station 32 BIOS boot screen in 4:3, showing IPL Monitor 1.04 and its memory and video readouts](screenshots/bios-boot.png)
+
 Field Station 32 is a software emulator and cartridge SDK for a fictional dev kit. It implements the monitor ROM, CPU, video registers, software rasterizer, relief plane, indexed display and battery-backed cartridge storage.
 
 Open the emulator and choose a local `.fc32` cartridge. The games also have their own browser launchers and cartridge downloads.
