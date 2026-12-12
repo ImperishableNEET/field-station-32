@@ -8,13 +8,14 @@ Field Station 32 is a software emulator and cartridge SDK for a fictional dev ki
 
 Open the emulator and choose a local `.fc32` cartridge. The projects below provide their launchers, downloads, or setup instructions.
 
-- [Theseus Field Copy](https://imperishableneet.github.io/theseus-field-copy/) · [Cartridge](https://github.com/ImperishableNEET/theseus-field-copy/releases/latest/download/theseus.fc32)
-- [Doom](https://imperishableneet.github.io/fs32-doom/) · [Cartridge](https://github.com/ImperishableNEET/fs32-doom/releases/latest/download/iwad.fc32)
-- [Quake](https://github.com/ImperishableNEET/fs32-quake) · [Browser launcher](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake.html)
+- [Theseus Field Copy](https://github.com/ImperishableNEET/theseus-field-copy) · [Play online](https://imperishableneet.github.io/theseus-field-copy/) · [Cartridge](https://github.com/ImperishableNEET/theseus-field-copy/releases/latest/download/theseus.fc32)
+- [Doom](https://github.com/ImperishableNEET/fs32-doom) · [Play online](https://imperishableneet.github.io/fs32-doom/) · [Cartridge](https://github.com/ImperishableNEET/fs32-doom/releases/latest/download/iwad.fc32)
 - [Another World](https://github.com/ImperishableNEET/fs32-another-world) · [Motion study cartridge](https://github.com/ImperishableNEET/fs32-another-world/releases/latest/download/motion-study.fc32)
-- [OpenTTD](https://github.com/ImperishableNEET/fs32-openttd) · [Integration download](https://github.com/ImperishableNEET/fs32-openttd/releases/latest/download/FS32-OpenTTD-integration.zip)
-- [Research Unix V6](https://github.com/ImperishableNEET/fs32-unix) · [Cartridge](https://github.com/ImperishableNEET/fs32-unix/releases/latest/download/FS32-Unix-V6.fc32)
-- [Bad Apple / Video Player](https://github.com/ImperishableNEET/fs32-bad-apple) · [Guest calibration cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Calibration.fc32) · [Color showcase cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Grand-Prismatic-Spring.fc32)
+- [Research Unix V6](https://github.com/ImperishableNEET/fs32-unix) · [Play online](https://imperishableneet.github.io/field-station-32/unix-v6/) · [Offline player](https://github.com/ImperishableNEET/fs32-unix/releases/latest/download/FS32-Unix-V6.html) · [Cartridge](https://github.com/ImperishableNEET/fs32-unix/releases/latest/download/FS32-Unix-V6.fc32)
+- [Bad Apple / Video Player](https://github.com/ImperishableNEET/fs32-bad-apple) · [1-bit calibration cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Calibration.fc32) · [More modes](https://github.com/ImperishableNEET/fs32-bad-apple#calibration-downloads)
+- [Grand Prismatic Spring](https://github.com/ImperishableNEET/fs32-bad-apple#color-showcase--grand-prismatic-spring) · [Play online](https://imperishableneet.github.io/field-station-32/color-showcase/) · [Offline player](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Grand-Prismatic-Spring.html) · [Cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Grand-Prismatic-Spring.fc32)
+- [Quake](https://github.com/ImperishableNEET/fs32-quake) · [Offline player](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake.html) · [Windows shareware launcher](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake-Shareware-Windows.zip)
+- [OpenTTD](https://github.com/ImperishableNEET/fs32-openttd) · [Setup](https://github.com/ImperishableNEET/fs32-openttd#readme) · [Integration download](https://github.com/ImperishableNEET/fs32-openttd/releases/latest/download/FS32-OpenTTD-integration.zip)
 
 Build the offline emulator with `python -B machine/build_portable.py Field-Station-32.html --launcher`. To run from source, serve this folder over HTTP and open `emulator.html`. Cartridge developers can start with the [machine reference](machine/MACHINE.md) and [contour register notes](machine/CONTOUR.md).
 
