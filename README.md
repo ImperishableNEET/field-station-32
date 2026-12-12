@@ -9,7 +9,7 @@ Field Station 32 is a software emulator and cartridge SDK for a fictional dev ki
 Open the emulator and choose a local `.fc32` cartridge. The projects below provide their launchers, downloads, or setup instructions.
 
 - [Theseus Field Copy](https://imperishableneet.github.io/theseus-field-copy/) · [Cartridge](https://github.com/ImperishableNEET/theseus-field-copy/releases/latest/download/theseus.fc32)
-- [FS32 Doom](https://imperishableneet.github.io/fs32-doom/) · [Cartridge](https://github.com/ImperishableNEET/fs32-doom/releases/latest/download/iwad.fc32)
+- [Doom](https://imperishableneet.github.io/fs32-doom/) · [Cartridge](https://github.com/ImperishableNEET/fs32-doom/releases/latest/download/iwad.fc32)
 - [Quake](https://github.com/ImperishableNEET/fs32-quake) · [Browser launcher](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake.html)
 - [Another World](https://github.com/ImperishableNEET/fs32-another-world) · [Motion study cartridge](https://github.com/ImperishableNEET/fs32-another-world/releases/latest/download/motion-study.fc32)
 - [OpenTTD](https://github.com/ImperishableNEET/fs32-openttd) · [Integration download](https://github.com/ImperishableNEET/fs32-openttd/releases/latest/download/FS32-OpenTTD-integration.zip)
