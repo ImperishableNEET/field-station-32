@@ -13,6 +13,7 @@
 <tr>
 <td align="center"><a href="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/bad-apple.png"><img src="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/bad-apple.png" width="240" alt="Monochrome silhouette on the guest player"></a><br><strong>Bad Apple</strong></td>
 <td align="center"><a href="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/unix-v6.png"><img src="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/unix-v6.png" width="240" alt="The fsfetch command drawing the dev kit"></a><br><strong>Research Unix V6</strong></td>
+<td align="center"><a href="screenshots/openttd-rail-construction.png"><img src="screenshots/openttd-rail-construction.png" width="240" alt="Rail construction beside a wooded lake in OpenTTD"></a><br><strong>OpenTTD</strong></td>
 </tr>
 </table>
 
