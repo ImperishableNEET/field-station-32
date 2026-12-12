@@ -1,6 +1,6 @@
 # Field Station 32
 
-Field Station 32 is the development kit used to build and test Theseus Field Copy for an unreleased home console. This browser implementation boots a binary cartridge, runs its monitor and gameplay kernels, and presents the game through a double-buffered 320 × 240 display. It uses a high-level SDK for the scene graph, game scripts, sampled music and text. Those services use host memory outside the guest RAM budget.
+Field Station 32 is the development kit used to build and test Theseus Field Copy for an unreleased home console. This browser implementation boots a binary cartridge, runs its monitor and gameplay kernels, and presents the game through a double-buffered 320 Ã— 240 display. It uses a high-level SDK for the scene graph, game scripts, sampled music and text. Those services use host memory outside the guest RAM budget.
 
 ## Running the machine
 
@@ -10,7 +10,9 @@ Append `?engine=reference` to run the cartridge's game scripts through the bundl
 
 ## Processor and video
 
-The CPU has sixteen unsigned 32-bit registers, 2 MiB of little-endian data RAM, a separate instruction ROM and four-byte instructions. The program counter counts instructions. Opcodes 0 through 15 are HALT, immediate load, ADD, SUB, AND, OR, XOR, SHL, SHR, word load, word store, jump, branch-if-nonzero, WAIT, SYS and low-word multiply. A dispatch budget bounds each CPU slice. WAIT returns control to the vblank scheduler.
+The CPU has sixteen unsigned 32-bit registers, 2 MiB of little-endian data RAM, a separate instruction ROM and four-byte instructions. The program counter counts instructions. Opcodes 0 through 15 are HALT, immediate load, ADD, SUB, AND, OR, XOR, SHL, SHR, word load, word store, jump, branch-if-nonzero, WAIT, SYS and low-word multiply.
+
+The official guest execution budget is **100,000 instructions per 60 Hz vertical blank**, or up to **6 million guest instructions per second**. At 30 video frames per second, two blanks provide up to 200,000 instructions per picture. WAIT consumes one instruction and yields the rest of its current slice. This counts guest dispatches and does not model per-opcode silicon timing or host work inside a SYS call.
 
 The two RGB555 color banks occupy 150 KiB each. The triangle device implements a top-left fill rule, interpolated color, selectable affine or block-perspective nearest-neighbor textures and depth testing. Its software implementation uses a floating-point depth buffer. The scene SDK transforms and clips the actual game's mesh data and submits triangles directly to this rasterizer. The boot firmware writes pixels through the VRAM aperture. The compositor handles the directional painted horizon and the game's text plane.
 
@@ -68,7 +70,7 @@ Device register offsets below are relative to `0xffff0000`.
 | 0x20, 0x24 | VRAM byte address and auto-incrementing packed pixel pair |
 | 0x28, 0x2c, 0x30 | Battery memory address, data and commit |
 | 0x100, 0x104, 0x108, 0x10c | Select draw bank, present, held buttons, fill bank |
-| 0x110–0x11c | Frequency and control for each of two oscillator voices |
+| 0x110â€“0x11c | Frequency and control for each of two oscillator voices |
 | 0x20c | Texture interpolation. Bit 0 enables block perspective for SDK textured triangles. Reset value 0 selects affine UV. |
 | 0x200, 0x204, 0x208 | Clear, submit triangle, triangle count |
 | 0x220, 0x230, 0x240 | Three vertex records containing packed XY, depth, color and UV |
@@ -76,7 +78,7 @@ Device register offsets below are relative to `0xffff0000`.
 | 0x268, 0x26c | Signed Relief Plane world origin, X and Z in paces |
 | 0x270, 0x274 | Survey cell pitch in bits 0-7, RGB555 format in bit 8, and near sample distance in paces |
 | 0x278, 0x27c | Relief Plane background pixels written and cells read in the last draw |
-| 0x290�0x2a8 | Seven geometry box operands, signed 16.16, read/write |
+| 0x290–0x2a8 | Seven geometry box operands, signed 16.16, read/write |
 | 0x2ac | Write to test the staged box, read the last result (1 potentially visible, 0 outside) |
 
 The experimental Relief Plane reads a 256 x 256 survey map. Each cell holds
@@ -93,7 +95,7 @@ from dry ground on the ferry approach. Append `?comb=off` to bypass that
 comparison while keeping the Relief Plane enabled.
 
 The outdoor sky compositor writes the RGB555 background ahead of terrain.
-It samples the cartridge's repeating 128 × 64 two-channel sky plate in
+It samples the cartridge's repeating 128 Ã— 64 two-channel sky plate in
 two-pixel blocks, then projects the star catalog, planets and phase-lit
 discs at native pixel size. Weather varies cloud cover and tints the
 horizon. The cartridge supplies the field clock and orbital directions.
@@ -113,7 +115,7 @@ Rebuild the ROM with `python machine/build_cart.py` from the release directory. 
 
 ## Lake tale bank, version 2
 
-The cartridge reserves 1,314 bytes at battery offsets 0x60000–0x60521 inclusive.
+The cartridge reserves 1,314 bytes at battery offsets 0x60000â€“0x60521 inclusive.
 The guest can seek with port 0x28 and read via 0x2C. The host observes events and
 updates the bytes. The lower dictionary and scratch from 0x60522 onward are unchanged.
 A missing battery, unrecognized format or conflicting write leaves the recorder
@@ -125,12 +127,12 @@ event ordinal u32 at 12. Up to 64 records follow in chronological order.
 
 | Byte | Type | Meaning |
 | --- | --- | --- |
-| 0 | u8 | Category 1–9 in order pair, leave, return, repeat, wait, fork, ride, drain, shaft |
-| 1 | u8 | Place 0–11 in order unknown, wood, sand, quay, shelf, landing, jetty, house, shaft, intake, country, ferry |
-| 2 | u8 | Entity 1–5 in order latch, fork, ferry, drain, shaft |
-| 3 | u8 | Decay class 0–3 |
+| 0 | u8 | Category 1â€“9 in order pair, leave, return, repeat, wait, fork, ride, drain, shaft |
+| 1 | u8 | Place 0â€“11 in order unknown, wood, sand, quay, shelf, landing, jetty, house, shaft, intake, country, ferry |
+| 2 | u8 | Entity 1â€“5 in order latch, fork, ferry, drain, shaft |
+| 3 | u8 | Decay class 0â€“3 |
 | 4 | u32 | Event ordinal, independent of frame rate and time away |
-| 8 | u16 | Bits 0–6 knock, wait, return, listen, look, cross, drain. Higher bits reserved |
+| 8 | u16 | Bits 0â€“6 knock, wait, return, listen, look, cross, drain. Higher bits reserved |
 | 10 | u8 | Base significance |
 | 11 | u8 | Expression uses |
 | 12 | u16 | Knock interval in ms for pair, repeat and wait, packed fork outcome below, otherwise zero |
@@ -145,16 +147,16 @@ surviving records are neighbors. The initial interval comes from the original
 pair while it survives. Version 1 observations load without inferred links.
 An occupied extension prevents migration and keeps new observations volatile.
 
-Fork bits 0–3 record roof visible, looked, ferry audible and familiar respectively.
-Bits 4–6 encode exit (0 unknown, then north, east, south, west). Bits 7–10 are
-arrival and 11–14 origin, using the place codes. Bit 15 is reserved. Audibility
+Fork bits 0â€“3 record roof visible, looked, ferry audible and familiar respectively.
+Bits 4â€“6 encode exit (0 unknown, then north, east, south, west). Bits 7â€“10 are
+arrival and 11â€“14 origin, using the place codes. Bit 15 is reserved. Audibility
 does not set listen. Visibility alone does not set look. The recorder rebuilds
 relative weights for repeated knock intervals, active looking and familiar routes
 from surviving observations, with one starting vote each. It counts repeat followed
 by wait at the same latch separately. These estimates never drive the director.
 
 On insertion into a full bank the oldest tie loses among the lowest scores of
-base / ((1 + uses) × (1 + age / (16 × 2^decay))). Unused memories can disappear.
+base / ((1 + uses) Ã— (1 + age / (16 Ã— 2^decay))). Unused memories can disappear.
 There is no periodic recorder tick. Observation, scoring and battery writes happen
 on events. Only an expanded debug panel polls, four times a second.
 
@@ -171,13 +173,13 @@ Run `node machine/test-tales.cjs --trace` from the repository root for the fixed
 replay of latch inputs through the director, including interruption and cooldown.
 This replays timed samples only. It does not capture a full play session.
 
-District records reuse the version 1 layout. Places 12–14 are Lime Row, Kettle
+District records reuse the version 1 layout. Places 12â€“14 are Lime Row, Kettle
 Bank and cart ford. Category 10 (entity 6) logs a resident arrival within eight
-paces, once per trip type per field day while loaded. Outcomes 1–3 are the repair
+paces, once per trip type per field day while loaded. Outcomes 1â€“3 are the repair
 board delivery, basket visit and later visit respectively. Proximity does not
 prove attention. Category 11 (entity 7) records bank-to-bank passage along a ford.
-Bits 0–1 are ordinary, low or high stage (0–2), bit 2 is direction in road-local
-coordinates and bits 3–15 are a short site hash, unsuitable as a unique ID.
+Bits 0â€“1 are ordinary, low or high stage (0â€“2), bit 2 is direction in road-local
+coordinates and bits 3â€“15 are a short site hash, unsuitable as a unique ID.
 Neither event changes the lake hypotheses or unlocks an expression.
 
 ### Display transfer RAM
@@ -199,17 +201,17 @@ with the original software filter and check indexed readback and latching.
 
 ### Edge-directed line doubler
 
-Bit 0 of 0x138 enables 640×480 scanout on the next flip. Reset selects
-320×240. Two line delays supply the four cardinal neighbours of each pixel.
+Bit 0 of 0x138 enables 640Ã—480 scanout on the next flip. Reset selects
+320Ã—240. Two line delays supply the four cardinal neighbours of each pixel.
 Where perpendicular neighbours match, the corresponding output quadrant
 takes their colour, unless either opposite pair also matches. All other
 quadrants repeat the centre pixel. Comparisons use display colours after
 the CLUT, aspect correction and transfer stage. Framebuffer addressing,
 depth and guest fill rate stay at their original resolution.
 
-Theseus enables the doubler before drawing the separate 640×480 lettering
+Theseus enables the doubler before drawing the separate 640Ã—480 lettering
 plane. The IWAD SDK requests it on its indexed frame submission. Older
-three-argument indexed cartridges retain 320×240 output. The station URL
+three-argument indexed cartridges retain 320Ã—240 output. The station URL
 option `?scanout=raw` selects the original scanout for either SDK path.
 The design follows the EPX technique described in
 [MacTech's 1999 article on blitting](https://preserve.mactech.com/articles/mactech/Vol.15/15.06/FastBlitStrategies/index.html).
@@ -218,7 +220,7 @@ The design follows the EPX technique described in
 
 Both pixel formats have 240 signed nine-bit horizontal offsets, one for
 each native display line. Write the line number to 0x140 (modulo 240).
-Writing 0x144 stores bits 0–8 and advances the cursor, wrapping at 240.
+Writing 0x144 stores bits 0â€“8 and advances the cursor, wrapping at 240.
 Reading returns those nine bits and preserves the cursor. Bit 0 of 0x13c
 enables line scroll. Reset clears the table and disables scrolling.
 
@@ -307,7 +309,7 @@ together. The strips sum into the same two-slope DAC limiter.
 
 | Register | Format and behavior |
 | --- | --- |
-| 0xffff015c | Music trim in the low 16 bits and effects trim in the high 16 bits. Unsigned Q8.8, reset 256 per strip, maximum 512 (2�). |
+| 0xffff015c | Music trim in the low 16 bits and effects trim in the high 16 bits. Unsigned Q8.8, reset 256 per strip, maximum 512 (2×). |
 | 0xffff0160 | Music peak, left in the low 16 bits and right in the high 16 bits. Unsigned Q4.12, with 4096 equal to full scale. Reading clears both channels of this register. |
 | 0xffff0164 | Effects peak, same format and read behavior as the music peak. |
 
@@ -393,7 +395,7 @@ and reflection parameters from its own scene or level geometry.
 
 A horizontal span blitter shares the two RGB555 display banks. In indexed
 mode the first 128,000 bytes of each 153,600-byte bank hold two contiguous
-320 × 200 sheets. Sheets 0/1 share bank 0 and sheets 2/3 share bank 1.
+320 Ã— 200 sheets. Sheets 0/1 share bank 0 and sheets 2/3 share bank 1.
 The original indexed aperture still addresses the first sheet of its selected
 bank. RGB and indexed views alias the same physical memory. Switching views
 requires the cartridge to manage these aliases.
@@ -403,12 +405,12 @@ requires the cartridge to manage these aliases.
 | 0x170 | R/W | Source location |
 | 0x174 | R/W | Destination location |
 | 0x178 | R/W | Fill index, OR mask or transparent key (8 bits indexed, 15 bits direct) |
-| 0x17c | W | Issue span. Length in bits 0–8, operation in bits 12–14, RGB555 mode in bit 15 |
+| 0x17c | W | Issue span. Length in bits 0â€“8, operation in bits 12â€“14, RGB555 mode in bit 15 |
 | 0x17c | R | Number of positions processed by the most recent MMIO command, including transparent skips |
-| 0x180 | W | Present indexed sheet in bits 0–1 using the current CLUT |
+| 0x180 | W | Present indexed sheet in bits 0â€“1 using the current CLUT |
 
-Locations pack page in bits 24–25, unsigned row in bits 16–23, and signed
-two's-complement X in bits 0–15. Operations are fill (0), destination OR ink
+Locations pack page in bits 24â€“25, unsigned row in bits 16â€“23, and signed
+two's-complement X in bits 0â€“15. Operations are fill (0), destination OR ink
 (1), copy (2), and copy unless the source equals ink (3). A command clips
 to the 320-pixel row in both images, preserving source/destination alignment.
 A missing row, invalid direct-color bank or reserved operation does nothing.
@@ -456,14 +458,14 @@ neither FPGA timing closure nor a sustained transfer rate.
 
 ## Surface tags
 
-One 19,200-byte RAM holds four 2-bit tags per byte for the native 320 × 240 picture. X increases from the low pair of bits. All color banks and indexed sheets share the plane. Indexed commands address rows 0–199 before aspect correction. The raster clear resets tags to zero. A passing, covered fragment that writes depth replaces its tag, including ordinary triangles and sprites which default to zero. Holes and depth-preserving blends retain the underlying tag. Bits 9–10 of triangle control select the tag. Scene meshes and sprites can provide it in `userData.surfaceTag`.
+One 19,200-byte RAM holds four 2-bit tags per byte for the native 320 Ã— 240 picture. X increases from the low pair of bits. All color banks and indexed sheets share the plane. Indexed commands address rows 0â€“199 before aspect correction. The raster clear resets tags to zero. A passing, covered fragment that writes depth replaces its tag, including ordinary triangles and sprites which default to zero. Holes and depth-preserving blends retain the underlying tag. Bits 9â€“10 of triangle control select the tag. Scene meshes and sprites can provide it in `userData.surfaceTag`.
 
 A cartridge can explicitly stamp tags or run an existing fill, OR, copy or keyed-copy span against a four-bit destination acceptance mask. Set bit N to admit tag N. Writes leave tags intact. Overlapping copies preserve the original source values. Set source, destination and ink with the ordinary span registers.
 
 | Offset | Access | Function |
 | --- | --- | --- |
-| 0x184 | W | Stamp destination tags. Length in bits 0–8, tag in bits 12–13. Ignore destination page. |
-| 0x188 | W | Masked span. Ordinary command encoding plus four acceptance bits at 16–19. |
+| 0x184 | W | Stamp destination tags. Length in bits 0â€“8, tag in bits 12â€“13. Ignore destination page. |
+| 0x188 | W | Masked span. Ordinary command encoding plus four acceptance bits at 16â€“19. |
 | 0x17c | R | After either tag command, number of actual writes. |
 
 The indexed SDK exposes `fieldIndexedTagSpan(to,length,tag)` and `fieldIndexedTaggedSpan(op,from,to,length,ink,acceptMask)`. A cartridge owns tag lifetime across sheet switches and scanout. In the software Theseus cartridge the millrace stamps the wet bed during triangle drawing. Downstream crests are projected into masked RGB555 spans after opaque scene submission. Bridge timbers erase the tag where they win depth.
@@ -476,8 +478,8 @@ The cartridge issues an in-place horizontal span with the same destination tag m
 
 | Offset | Access | Function |
 | --- | --- | --- |
-| 0x18c | W | Write shade RAM. Bit 31 selects direct mode. Bits 16–23 hold the index (low five for RGB555). Low bits hold the 8-bit remap or 15-bit RGB555 word. |
-| 0x190 | W | Shade the location staged at 0x174. Length in bits 0–8, direct mode in bit 15, tag acceptance bits in 16–19. Read the accepted pixel count at 0x17c. |
+| 0x18c | W | Write shade RAM. Bit 31 selects direct mode. Bits 16â€“23 hold the index (low five for RGB555). Low bits hold the 8-bit remap or 15-bit RGB555 word. |
+| 0x190 | W | Shade the location staged at 0x174. Length in bits 0â€“8, direct mode in bit 15, tag acceptance bits in 16â€“19. Read the accepted pixel count at 0x17c. |
 
 Indexed cartridges call `fieldIndexedShadeEntry(index,value)` and `fieldIndexedShadeSpan(to,length,acceptMask)`. The Theseus cartridge supplies three component curves and shades short spans on the wet-bed tag. Mortar, water and the face of each block retain different incoming shades. Append `?shade=off` to compare the millrace without the lighting pass. Cartridge code uses the same span and lookup device as the guest registers. The emulator does not enforce a per-frame memory bandwidth limit.
 
