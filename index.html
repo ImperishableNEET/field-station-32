@@ -188,6 +188,9 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
  const width = 320;
  const height = 240;
  const pixels = width * height;
+ const indexedHeight = 200;
+ const indexedRows = Uint16Array.from({length:height}, (_, y) =>
+  Math.floor((y + .5) * indexedHeight / height) * width);
  const waveforms = ['square', 'triangle', 'sawtooth', 'sine'];
  const buttons = new Map();
  for (const [bit, keys] of [
@@ -208,6 +211,265 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
                                 : (red << 24 | green << 16 | blue << 8 | 0xff);
  }
 
+ // This class is also compiled into the cartridge audio context's worklet.
+ class FieldRoom {
+  constructor(rate){
+   this.rate=rate;this.ram=new Int16Array(4096);
+   this.cursor=this.phase=this.sum=this.count=this.damped=0;
+   this.left=this.right=0;this.ramp=128;this.pending=null;
+  }
+  configure(taps,mix){
+   this.tapL=Math.max(1,taps&4095);this.tapR=Math.max(1,(taps>>>12)&4095);
+   this.feedback=Math.min(96,mix>>>8&255);this.wet=mix&255;
+  }
+  change(taps,mix){
+   // Register writes arriving in the same worklet quantum coalesce.
+   this.pending=[taps,mix];
+  }
+  render(input,left,right){
+   for(let i=0;i<left.length;i++){
+    this.sum+=input?input[i]:0;this.count++;
+    this.phase+=16000;
+    if(this.phase>=this.rate){
+     this.phase-=this.rate;
+     if(this.pending){
+      if(--this.ramp<=0){
+       this.ramp=0;this.configure(...this.pending);this.pending=null;
+      }
+     }else if(this.ramp<128)this.ramp++;
+     const near=this.ram[(this.cursor-this.tapL)&4095],far=this.ram[(this.cursor-this.tapR)&4095];
+     this.left=Math.trunc((near*3+this.left)/4);
+     this.right=Math.trunc((far+this.right)/2);
+     this.damped=Math.trunc((this.damped+Math.trunc((this.left+this.right)/2))/2);
+     const sample=Math.round(this.sum/this.count*32768)+Math.trunc(this.damped*this.feedback/256);
+     this.ram[this.cursor]=Math.min(32767,Math.max(-32768,sample));
+     this.cursor=(this.cursor+1)&4095;this.sum=this.count=0;
+    }
+    const gain=this.wet*this.ramp/1073741824;
+    left[i]=this.left*gain;right[i]=this.right*gain*.75;
+   }
+  }
+ }
+
+ // Stereo tone stage. Three signed bands use Q2.6 gains and 24-bit history.
+ class FieldMixer {
+  constructor(rate,gains){
+   this.low=new Int32Array(2);this.upper=new Int32Array(2);this.envelope=new Int32Array(2);
+   this.bassPole=Math.round(32768*(1-Math.exp(-2*Math.PI*185/rate)));
+   this.highPole=Math.round(32768*(1-Math.exp(-2*Math.PI*1850/rate)));
+   this.attack=Math.max(1,Math.round(.008*rate));this.release=Math.max(1,Math.round(.031*rate));
+   this.configure(gains);
+  }
+  configure(gains){this.gains=[gains&255,gains>>8&255,gains>>16&255]}
+  render(input,output,limit=true){
+   const [bass,mid,high]=this.gains;
+   for(let c=0;c<2;c++){
+    const src=input[c]||input[0],dst=output[c];
+    let low=this.low[c],upper=this.upper[c],envelope=this.envelope[c];
+    for(let i=0;i<dst.length;i++){
+     const x=Math.round(Math.max(-4,Math.min(4,src?src[i]:0))*2097152);
+     low+=Math.trunc((x-low)*this.bassPole/32768);
+     upper+=Math.trunc((x-upper)*this.highPole/32768);
+     const treble=x-upper,energy=Math.abs(treble);
+     // Only the excess at the very front of a bright attack drives the accent.
+     const edge=Math.max(0,energy-2*envelope-1024)*Math.sign(treble);
+     envelope+=Math.trunc((energy-envelope)/(energy>envelope?this.attack:this.release));
+     let y=Math.trunc((low*bass+(upper-low)*mid+treble*high+edge*Math.max(0,high-64))/64);
+     // Reserve a quarter scale for loud transients using a two-slope limiter.
+     const magnitude=Math.abs(y);
+     if(limit&&magnitude>1572864)y=Math.sign(y)*Math.min(2097151,1572864+((magnitude-1572864)>>1));
+     dst[i]=y/2097152;
+    }
+    this.low[c]=low;this.upper[c]=upper;this.envelope[c]=envelope;
+   }
+  }
+ }
+
+ function installMixProcessor(){
+  class MixProcessor extends AudioWorkletProcessor {
+   constructor(options){
+    super();this.mix=new FieldMixer(sampleRate,options.processorOptions.gains);
+    this.port.onmessage=e=>this.mix.configure(e.data);
+   }
+   process([input],[output]){this.mix.render(input,output);return true}
+  }
+  registerProcessor('fs32-mix',MixProcessor);
+ }
+
+ // Browser backend for the cartridge voice registers. The dry path and its
+ // separately placed early return share one source.
+ function fieldSpatialVoice(context,source,dryBus,reflectionBus=dryBus){
+  const filter=context.createBiquadFilter(),direct=context.createStereoPanner();
+  const nyquist=context.sampleRate/2;
+  filter.type='lowpass';filter.Q.value=-3;filter.frequency.value=nyquist;
+  source.connect(filter).connect(direct).connect(dryBus);
+  let reflection,closed=false,delaySeconds=0,deadline,timer;
+  const previous=new Map();
+  const clamp=(value,low,high)=>Math.min(high,Math.max(low,value));
+  const quantizePan=value=>Math.round(clamp(value,-1,1)*127)/127;
+  const cutoff=value=>{
+   const q=Math.round(clamp(value,0,1)*255)/255;
+   return q===1?nyquist:Math.min(nyquist,620*2**(q*5));
+  };
+  function setParam(param,value,immediate,time=.026){
+   if(!immediate&&previous.get(param)===value)return;
+   previous.set(param,value);
+   if(immediate){param.cancelScheduledValues(context.currentTime);param.setValueAtTime(value,context.currentTime);}
+   else param.setTargetAtTime(value,context.currentTime,time);
+  }
+  function disconnect(){
+   if(closed)return;
+   closed=true;clearTimeout(timer);context.removeEventListener('statechange',drain);
+   source.disconnect(filter);filter.disconnect();direct.disconnect();
+   if(reflection)for(const node of Object.values(reflection))node.disconnect();
+  }
+  function drain(){
+   const remaining=deadline-context.currentTime;
+   if(remaining<=0||context.state==='closed'){disconnect();return;}
+   if(context.state==='running')timer=setTimeout(drain,Math.ceil(remaining*1000));
+   else context.addEventListener('statechange',drain,{once:true});
+  }
+  return {
+   set({pan=0,brightness=1,send=0,reflectionPan=pan,reflectionDelay=.047,reflectionBrightness=.5},immediate=false){
+    if(closed)return;
+    setParam(filter.frequency,cutoff(brightness),immediate);
+    setParam(direct.pan,quantizePan(pan),immediate);
+    const sendLevel=Math.round(clamp(send,0,.25)*256)/256;
+    const firstReflection=!reflection&&sendLevel>0;
+    if(firstReflection){
+     const delay=context.createDelay(.22),damping=context.createBiquadFilter();
+     const pan=context.createStereoPanner(),level=context.createGain();
+     damping.type='lowpass';damping.Q.value=-3;level.gain.value=0;
+     filter.connect(delay).connect(damping).connect(pan).connect(level).connect(reflectionBus);
+     reflection={delay,damping,pan,level};
+    }
+    if(reflection){
+     delaySeconds=Math.round(clamp(reflectionDelay,.012,.2)*16000)/16000;
+     const latch=immediate||firstReflection;
+     setParam(reflection.delay.delayTime,delaySeconds,latch,.055);
+     setParam(reflection.damping.frequency,cutoff(reflectionBrightness),latch);
+     setParam(reflection.pan.pan,quantizePan(reflectionPan),latch);
+     setParam(reflection.level.gain,sendLevel,immediate);
+    }
+   },
+   finish(){
+    if(closed||deadline!==undefined)return;
+    if(!reflection){disconnect();return;}
+    deadline=context.currentTime+delaySeconds+.07;
+    drain();
+   },
+   disconnect
+  };
+ }
+
+ // A short, feed-forward stereo return per stem. SRAM holds Q1.15 samples.
+ // Most of each reply stays on the input side, retaining directional cues.
+ class FieldStereoReply {
+  constructor(rate,nearMs,farMs){
+   this.near=Math.round(rate*nearMs/1000);
+   this.far=Math.round(rate*farMs/1000);
+   const size=2**Math.ceil(Math.log2(this.far+1));
+   this.left=new Int16Array(size);this.right=new Int16Array(size);
+   this.mask=size-1;this.cursor=0;this.level=0;this.target=0;
+   this.slew=1/Math.max(1,Math.round(rate*.018));
+   this.clock=Math.round(rate*.093);this.remaining=this.clock;this.side=0;
+  }
+  configure(level){
+   if(!Number.isFinite(level))return;
+   const target=Math.round(Math.max(0,Math.min(.25,level))*256)/256;
+   if(!this.target&&target){
+    this.left.fill(0);this.right.fill(0);
+    this.remaining=this.clock;this.side=0;
+   }
+   this.target=target;
+  }
+  render([left,right]){
+   if(!this.target&&!this.level)return;
+   const l=this.left,r=this.right,{mask,near,far}=this;
+   let {cursor,level,remaining,side}=this;
+   for(let i=0;i<left.length;i++){
+    level+=Math.max(-this.slew,Math.min(this.slew,this.target-level));
+    side+=Math.max(-this.slew,Math.min(this.slew,(remaining>0?1:-1)-side));
+    if(--remaining<=-this.clock)remaining=this.clock;
+    const a=(cursor-near)&mask,b=(cursor-far)&mask;
+    const x=left[i],y=right[i],gain=level/32768;
+    left[i]=x+(l[a]*.67+r[b]*(.21+.08*side))*gain;
+    right[i]=y+(r[a]*.67+l[b]*(.21-.08*side))*gain;
+    l[cursor]=Math.max(-32768,Math.min(32767,Math.round(x*32768)));
+    r[cursor]=Math.max(-32768,Math.min(32767,Math.round(y*32768)));
+    cursor=(cursor+1)&mask;
+   }
+   this.cursor=cursor;this.level=level;this.remaining=remaining;this.side=side;
+  }
+ }
+
+ // Two stereo tone strips feed one fixed-point output limiter. Report sample
+ // maxima over the entire meter interval, including single-sample transients.
+ function installStemProcessor(){
+  class StemProcessor extends AudioWorkletProcessor {
+   constructor(options){
+    super();
+    const gains=options.processorOptions.gains;
+    this.tones=[new FieldMixer(sampleRate,gains),new FieldMixer(sampleRate,gains)];
+    this.replies=[new FieldStereoReply(sampleRate,72,107),new FieldStereoReply(sampleRate,33,57)];
+    this.strips=[[],[]];this.peaks=new Float32Array(4);this.frames=0;
+    this.port.onmessage=({data})=>{
+     if(typeof data==='number')this.tones[0].configure(data);
+     else this.replies.forEach((reply,i)=>reply.configure(data[i]));
+    };
+   }
+   process(inputs,[out]){
+    const size=out[0].length;
+    for(let s=0;s<2;s++){
+     const strip=this.strips[s];
+     if(strip[0]?.length!==size){strip[0]=new Float32Array(size);strip[1]=new Float32Array(size)}
+     this.tones[s].render(inputs[s],strip,false);
+     this.replies[s].render(strip);
+    }
+    for(let c=0;c<2;c++){
+     const a=this.strips[0][c],b=this.strips[1][c],dst=out[c];
+     let music=this.peaks[c],effects=this.peaks[c+2];
+     for(let i=0;i<size;i++){
+      music=Math.max(music,Math.abs(a[i]));effects=Math.max(effects,Math.abs(b[i]));
+      const sum=a[i]+b[i],mag=Math.abs(sum);
+      dst[i]=mag<=.75?sum:Math.sign(sum)*Math.min(2097151/2097152,.75+Math.floor((mag-.75)*1048576)/2097152);
+     }
+     this.peaks[c]=music;this.peaks[c+2]=effects;
+    }
+    this.frames+=size;
+    if(this.frames>=sampleRate/30){
+     this.port.postMessage(this.peaks);this.peaks.fill(0);this.frames=0;
+    }
+    return true;
+   }
+  }
+  registerProcessor('fs32-stems',StemProcessor);
+ }
+
+ const stemModules=new WeakMap();
+ function loadStemModule(context){
+  if(!stemModules.has(context)){
+   const source=FieldMixer.toString()+';'+FieldStereoReply.toString()+';('+installStemProcessor.toString()+')();';
+   const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
+   stemModules.set(context,context.audioWorklet.addModule(url).finally(()=>URL.revokeObjectURL(url)));
+  }
+  return stemModules.get(context);
+ }
+
+ function installRoomProcessor(){
+  class RoomProcessor extends AudioWorkletProcessor {
+   constructor(options){
+    super();this.room=new FieldRoom(sampleRate);
+    this.room.configure(...options.processorOptions);
+    this.port.onmessage=e=>this.room.change(...e.data);
+   }
+   process([input],[[left,right]]){
+    this.room.render(input[0],left,right);return true;
+   }
+  }
+  registerProcessor('fs32-room',RoomProcessor);
+ }
+
  class FieldDevices {
   constructor(canvas, options = {}) {
    this.canvas = canvas;
@@ -222,8 +484,26 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
    this.rgba = new Uint32Array(this.image.data.buffer);
    this.banks = [new Uint16Array(pixels), new Uint16Array(pixels)];
    // Indexed mode reuses the first 64,000 bytes of each physical bank.
-   this.indices = this.banks.map(bank => new Uint8Array(bank.buffer, 0, 320 * 200));
+   this.indices = this.banks.map(bank => new Uint8Array(bank.buffer, 0, width * indexedHeight));
+   this.sheets=this.banks.flatMap(bank=>[0,64000].map(offset=>new Uint8Array(bank.buffer,offset,64000)));
+   this.surfaceTags=new Uint8Array(width*height/4);
+   this.shadeIndices=Uint8Array.from({length:256},(_,i)=>i);
+   this.shadeRGB=Uint16Array.from({length:32},(_,i)=>i*0x421);
+   this.spanFrom=0;this.spanTo=0;this.spanInk=0;this.spanCount=0;
+   this.roomTaps=1|(1<<12);this.roomMix=0;this.roomNode=null;
+   this.stemTrims=0x01000100;this.stemPeaks=new Uint16Array(4);this.cartridgeMixer=null;
+   this.stemNodes=[];this.mixGains=0x404040;this.mixNode=null;
    this.videoMode = 0;
+   this.edgeDouble = false;
+   this.scrollEnabled = false;
+   this.loupeEnabled = false;
+   this.loupeCenter = (120 << 16) | 160;
+   this.loupeTile = new Uint32Array(48 * 48);
+   this.loupeSpans = Uint8Array.from({length:96}, (_,y) =>
+    Math.floor(Math.sqrt(48*48-(y-47.5)**2)+.5));
+   this.scrollIndex = 0;
+   this.scrollLines = new Int16Array(height);
+   this.scrollScratch = new Uint32Array(width);
    // Three 256-byte transfer RAMs between the pixel mux and the DAC.
    this.transfer = Uint32Array.from({length:256}, (_,i)=>i*0x010101);
    this.transferIndex = 0;
@@ -273,14 +553,99 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
                                 : (r<<24 | g<<16 | b<<8 | 255);
   }
 
+  tagSpan(to,length,tag) {
+   const y=to>>>16&255,x=to<<16>>16;
+   const first=Math.max(0,x),last=Math.min(width,x+(length&511));
+   if(y>=height||last<=first)return 0;
+   for(let i=y*width+first,end=y*width+last;i<end;i++){
+    const shift=(i&3)*2;
+    this.surfaceTags[i>>2]=(this.surfaceTags[i>>2]&~(3<<shift))|((tag&3)<<shift);
+   }
+   return last-first;
+  }
+
+  shadeEntry(index,value,direct=false) {
+   if(direct)this.shadeRGB[index&31]=value&32767;
+   else this.shadeIndices[index&255]=value&255;
+  }
+
+  shadeSpan(to,length,acceptMask,direct=false) {
+   const rows=direct?height:indexedHeight,pages=direct?this.banks:this.sheets;
+   const target=pages[to>>>24&3],y=to>>>16&255,x=to<<16>>16;
+   if(!target||y>=rows)return 0;
+   const first=Math.max(0,x),last=Math.min(width,x+(length&511)),lut=this.shadeRGB;
+   let written=0;
+   for(let i=y*width+first,end=y*width+last;i<end;i++){
+    const tag=(this.surfaceTags[i>>2]>>((i&3)*2))&3;
+    if(!(acceptMask&(1<<tag)))continue;
+    const v=target[i];
+    target[i]=direct?(lut[v>>10&31]&0x7c00)|(lut[v>>5&31]&0x3e0)|(lut[v&31]&31):this.shadeIndices[v];
+    written++;
+   }
+   return written;
+  }
+
+  taggedSpan(op,from,to,length,ink,acceptMask,direct=false) {
+   return this.span(op,from,to,length,ink,direct,acceptMask&15);
+  }
+
+  // Clip source and destination together. Coordinates pack page, row and signed X.
+  span(op, from, to, length, ink, direct=false, mask=null) {
+   const pages=direct?this.banks:this.sheets, rows=direct?height:indexedHeight;
+   const dstPage=to>>>24&3, srcPage=from>>>24&3;
+   const dy=to>>>16&255, sy=from>>>16&255, dx=to<<16>>16, sx=from<<16>>16;
+   const copy=op===2 || op===3;
+   if(op<0 || op>3 || dstPage>=pages.length || dy>=rows ||
+      (copy && (srcPage>=pages.length || sy>=rows)))return 0;
+   const first=Math.max(0,-dx,copy?-sx:0);
+   const last=Math.min(length&511,width-dx,copy?width-sx:width);
+   if(first>=last)return 0;
+   const count=last-first, toAt=dy*width+dx+first, fromAt=sy*width+sx+first;
+   const target=pages[dstPage], source=pages[srcPage];
+   ink&=direct?32767:255;
+   if(mask!==null){
+    const reverse=copy&&source===target&&toAt>fromAt&&toAt<fromAt+count;
+    let written=0;
+    for(let n=0;n<count;n++){
+     const i=reverse?count-1-n:n,dst=toAt+i;
+     const tag=(this.surfaceTags[dst>>2]>>((dst&3)*2))&3;
+     if(!(mask&(1<<tag)))continue;
+     const value=copy?source[fromAt+i]:ink;
+     if(op===3&&value===ink)continue;
+     target[dst]=op===1?target[dst]|value:value;
+     written++;
+    }
+    return written;
+   }
+   if(op===0)target.fill(ink,toAt,toAt+count);
+   else if(op===1)for(let i=0;i<count;i++)target[toAt+i]|=ink;
+   else if(op===2){
+    if(source===target)target.copyWithin(toAt,fromAt,fromAt+count);
+    else if(count<=32)for(let i=0;i<count;i++)target[toAt+i]=source[fromAt+i];
+    else target.set(source.subarray(fromAt,fromAt+count),toAt);
+   }else if(source===target&&toAt>fromAt&&toAt<fromAt+count){
+    for(let i=count-1;i>=0;i--){
+     const v=source[fromAt+i];
+     if(v!==ink)target[toAt+i]=v;
+    }
+   }else{
+    for(let i=0;i<count;i++){
+     const v=source[fromAt+i];
+     if(v!==ink)target[toAt+i]=v;
+    }
+   }
+   return count;
+  }
+
   // SDK bulk transfer. Snapshot both WASM views before the next game tick.
   indexedFrame(indices, rgb) {
-   if (indices.length !== 64000 || rgb.length !== 768) throw Error('Expected 320x200 indexed display');
+   const resident=Number.isInteger(indices) && indices>=0 && indices<4;
+   if ((!resident && indices.length !== width * indexedHeight) || rgb.length !== 768) throw Error('Expected 320x200 indexed display');
    this.videoMode = 1;
-   this.drawBank = 1 - this.frontBank;
-   this.indices[this.drawBank].set(indices);
+   this.drawBank = resident ? indices>>1 : 1-this.frontBank;
+   if(!resident)this.indices[this.drawBank].set(indices);
    for (let i=0, j=0; i<256; i++, j+=3) this.setColor(i, rgb[j], rgb[j+1], rgb[j+2]);
-   this.flip();
+   this.flip(resident?this.sheets[indices]:null);
    return this.nativeFrame;
   }
 
@@ -292,20 +657,21 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
    return littleEndian ? (0xff000000|b<<16|g<<8|r) : (r<<24|g<<16|b<<8|255);
   }
 
-  flip() {
+  flip(sheet=null) {
    this.frontBank = this.drawBank;
    const bank = this.banks[this.frontBank], rgba = this.rgba;
    if (this.videoMode) {
-    const src = this.indices[this.frontBank], colors = this.transferEnabled ? this.mappedColors : this.colors;
+    const src = sheet || this.indices[this.frontBank], colors = this.transferEnabled ? this.mappedColors : this.colors;
     if(this.transferEnabled) for(let i=0;i<256;i++){
      const c=this.colors[i];
      colors[i]=littleEndian ? this.mapColor(c&255,c>>>8&255,c>>>16&255)
                             : this.mapColor(c>>>24,c>>>16&255,c>>>8&255);
     }
     // Center-sampled 5:6 line repeat preserves the 4:3 display aperture.
-    for (let y=0, dst=0; y<height; y++) {
-     const row = Math.floor((y+.5)*5/6)*width;
-     for (let x=0; x<width; x++) rgba[dst++] = colors[src[row+x]];
+    for (let y=0, dst=0; y<height; y++, dst+=width) {
+     const row = indexedRows[y];
+     if (y && row === indexedRows[y-1]) rgba.copyWithin(dst, dst-width, dst);
+     else for (let x=0; x<width; x++) rgba[dst+x] = colors[src[row+x]];
     }
    } else if(this.transferEnabled) {
     const rails=this.rails;
@@ -322,8 +688,95 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
    } else {
     for (let i = 0; i < pixels; i++) rgba[i] = palette[bank[i] & 0x7fff];
    }
-   this.nativeContext.putImageData(this.image, 0, 0);
+   if (this.scrollEnabled) this.scrollScanout();
+   if (this.loupeEnabled) this.drawLoupe();
+   const scale=this.edgeDouble ? 2 : 1;
+   if (this.nativeFrame.width!==width*scale || this.nativeFrame.height!==height*scale) {
+    this.nativeFrame.width=width*scale;
+    this.nativeFrame.height=height*scale;
+   }
+   if (this.edgeDouble) this.doubleLines();
+   else this.nativeContext.putImageData(this.image, 0, 0);
    if (!this.canvas.hidden) this.present();
+  }
+
+  // Rotate each displayed row in place, after indexed-mode aspect correction.
+  scrollScanout() {
+   for (let y=0; y<height; y++) {
+    let shift=this.scrollLines[y]%width;
+    if (!shift) continue;
+    if (shift<0) shift+=width;
+    const row=y*width;
+    this.scrollScratch.set(this.rgba.subarray(row+width-shift,row+width),0);
+    this.rgba.copyWithin(row+shift,row,row+width-shift);
+    this.rgba.set(this.scrollScratch.subarray(0,shift),row);
+   }
+  }
+
+  // Snapshot the central 48-square tile before overwriting its aperture.
+  // DAC words here represent pixel codes already passed through the transfer RAM.
+  drawLoupe() {
+   const cx=this.loupeCenter&511, cy=this.loupeCenter>>>16;
+   for(let y=0;y<48;y++){
+    const row=Math.min(height-1,Math.max(0,cy-24+y))*width;
+    for(let x=0;x<48;x++)
+     this.loupeTile[y*48+x]=this.rgba[row+Math.min(width-1,Math.max(0,cx-24+x))];
+   }
+   for(let y=0;y<96;y++){
+    const dy=cy-48+y;
+    if(dy<0||dy>=height)continue;
+    const span=this.loupeSpans[y], tileRow=(y>>1)*48;
+    for(let x=Math.max(-span,-cx);x<Math.min(span,width-cx);x++)
+     this.rgba[dy*width+cx+x]=this.loupeTile[tileRow+((x+48)>>1)];
+   }
+  }
+
+  // Two line delays and the four nearest neighbours steer four output muxes.
+  // Matching adjacent neighbours can carry an existing diagonal across a
+  // quadrant. Opposite matches protect vertical strokes and checkerboards.
+  doubleLines() {
+   if (!this.doubleImage) {
+    this.doubleImage = this.nativeContext.createImageData(2*width, 2*height);
+    this.doubleWords = new Uint32Array(this.doubleImage.data.buffer);
+    this.doublePrevious = new Uint32Array(width*height);
+    this.doubleDirtyRows = new Uint8Array(height);
+    this.doubleDirtyRows.fill(1);
+   }
+   const input = this.rgba, output = this.doubleWords, stride = width*2;
+   const previous=this.doublePrevious, dirty=this.doubleDirtyRows;
+   // Each output row depends on three source rows, including optical effects.
+   for(let y=0, start=0;y<height;y++,start+=width){
+    const end=start+width;
+    let pixel=start;
+    while(pixel<end && input[pixel]===previous[pixel])pixel++;
+    if(pixel<end){
+     dirty.fill(1,Math.max(0,y-1),Math.min(height,y+2));
+    }
+   }
+   previous.set(input);
+   for (let y=0; y<height; y++) {
+    if(!dirty[y])continue;
+    const row=y*width, above=y ? row-width : row, below=y+1<height ? row+width : row;
+    // The horizontal taps move with the pixel clock. At each end of the
+    // line, clamp the missing neighbour to the edge pixel.
+    let left=input[row], center=left;
+    for (let x=0, dst=y*2*stride; x<width; x++, dst+=2) {
+     const right=x+1<width ? input[row+x+1] : center;
+     const top=input[above+x], bottom=input[below+x];
+     if (left!==right && top!==bottom) {
+      output[dst]=left===top ? left : center;
+      output[dst+1]=right===top ? right : center;
+      output[dst+stride]=left===bottom ? left : center;
+      output[dst+stride+1]=right===bottom ? right : center;
+     } else {
+      output[dst]=output[dst+1]=output[dst+stride]=output[dst+stride+1]=center;
+     }
+     left=center;
+     center=right;
+    }
+   }
+   dirty.fill(0);
+   this.nativeContext.putImageData(this.doubleImage, 0, 0);
   }
 
   // Re-present the latched image after a panel resize, without another guest flip.
@@ -383,6 +836,93 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
    return this.audio?.state === 'running';
   }
 
+  // One cartridge supplies one effects bus. Dry audio is available immediately.
+  roomBus(context,master){
+   const input=context.createGain();input.connect(master);
+   if(!context.audioWorklet)return input;
+   const source=FieldRoom.toString()+';('+installRoomProcessor.toString()+')();';
+   const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
+   context.audioWorklet.addModule(url).then(()=>{
+    if(this.disposed)return;
+    const node=new AudioWorkletNode(context,'fs32-room',{channelCount:1,channelCountMode:'explicit',
+     outputChannelCount:[2],processorOptions:[this.roomTaps,this.roomMix]});
+    input.connect(node).connect(master);this.roomNode=node;
+   }).catch(error=>console.warn('FS32 room return unavailable',error)).finally(()=>URL.revokeObjectURL(url));
+   return input;
+  }
+
+  audioMixer(context,master,profile='flat'){
+   const tones={flat:0x404040,arcade:0x5c306f,field:0x493954};
+   const initial=tones[profile]??tones.flat;
+   let musicTone=initial,node,reply=[0,0];
+   const music=context.createGain(),effects=context.createGain();
+   const dry=context.createGain();dry.connect(master);
+   music.connect(dry);effects.connect(dry);
+   const peaks=new Float32Array(4);
+   const primary=!this.cartridgeMixer;
+   if(primary){
+    music.gain.value=(this.stemTrims&65535)/256;effects.gain.value=(this.stemTrims>>>16)/256;
+   }
+   const ready=context.audioWorklet?loadStemModule(context).then(()=>{
+    if(this.disposed)return false;
+    node=new AudioWorkletNode(context,'fs32-stems',{numberOfInputs:2,numberOfOutputs:1,
+     channelCount:2,channelCountMode:'explicit',outputChannelCount:[2],processorOptions:{gains:initial}});
+    if(musicTone!==initial)node.port.postMessage(musicTone);
+    if(reply.some(Boolean))node.port.postMessage(reply);
+    node.port.onmessage=e=>{
+     for(let i=0;i<4;i++){
+      peaks[i]=Math.max(peaks[i],e.data[i]);
+      if(primary)this.stemPeaks[i]=Math.max(this.stemPeaks[i],Math.min(65535,Math.round(e.data[i]*4096)));
+     }
+    };
+    node.onprocessorerror=()=>{node.disconnect();dry.gain.value=1};
+    music.connect(node,0,0);effects.connect(node,0,1);node.connect(master);
+    dry.gain.value=0;
+    this.stemNodes.push(node,dry);
+    return true;
+   }).catch(error=>{console.warn('FS32 stem mixer unavailable',error);return false}):Promise.resolve(false);
+   function trim(input,value){
+    if(Number.isFinite(value))input.gain.setTargetAtTime(Math.round(Math.max(0,Math.min(2,value))*256)/256,context.currentTime,.003);
+   }
+   const device=this;
+   const mixer={music,effects,ready,
+    setTrims(m,e){
+     trim(music,m);trim(effects,e);
+     if(primary){
+      const old=device.stemTrims;
+      const quantize=(n,previous)=>Number.isFinite(n)?Math.round(Math.max(0,Math.min(2,n))*256):previous;
+      device.stemTrims=quantize(m,old&65535)|(quantize(e,old>>>16)<<16);
+     }
+    },
+    setMusicProfile(name){if(Object.hasOwn(tones,name)){musicTone=tones[name];node?.port.postMessage(musicTone)}},
+    setStereoReply(music,effects){reply=[music,effects];node?.port.postMessage(reply)},
+    readPeaks(){
+     const reading={music:[peaks[0],peaks[1]],effects:[peaks[2],peaks[3]]};
+     peaks.fill(0);return reading;
+    }
+   };
+   if(primary)this.cartridgeMixer=mixer;
+   return mixer;
+  }
+
+  mixBus(context,master){
+   const input=context.createGain(),dry=context.createGain();input.connect(dry).connect(master);
+   if(!context.audioWorklet)return input;
+   const source=FieldMixer.toString()+';('+installMixProcessor.toString()+')();';
+   const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}));
+   context.audioWorklet.addModule(url).then(()=>{
+    if(this.disposed)return;
+    const node=new AudioWorkletNode(context,'fs32-mix',{channelCount:2,channelCountMode:'explicit',
+     outputChannelCount:[2],processorOptions:{gains:this.mixGains}});
+    const wet=context.createGain(),now=context.currentTime;
+    wet.gain.setValueAtTime(0,now);wet.gain.linearRampToValueAtTime(1,now+.018);
+    dry.gain.setValueAtTime(1,now);dry.gain.linearRampToValueAtTime(0,now+.018);
+    input.connect(node).connect(wet).connect(master);this.mixNode=node;
+    node.onprocessorerror=()=>{wet.gain.value=0;dry.gain.cancelScheduledValues(0);dry.gain.value=1};
+   }).catch(error=>console.warn('FS32 tone stage unavailable',error)).finally(()=>URL.revokeObjectURL(url));
+   return input;
+  }
+
   updateVoice(voice) {
    if (!voice.oscillator) return;
    const time = this.audio.currentTime;
@@ -394,9 +934,30 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
 
   read(offset) {
    switch (offset) {
+    case 0x170: return this.spanFrom;
+    case 0x174: return this.spanTo;
+    case 0x178: return this.spanInk;
+    case 0x17c: return this.spanCount;
     case 0x100: return this.drawBank;
     case 0x104: return this.frontBank;
     case 0x108: return this.pad;
+    case 0x15c: return this.stemTrims;
+    case 0x160: case 0x164: {
+     // Stereo Q4.12 maxima, held until that bus is read.
+     const i=(offset-0x160)/2;
+     const packed=(this.stemPeaks[i]|(this.stemPeaks[i+1]<<16))>>>0;
+     this.stemPeaks[i]=this.stemPeaks[i+1]=0;
+     return packed;
+    }
+    case 0x158: return this.mixGains;
+    case 0x150: return this.roomTaps;
+    case 0x154: return this.roomMix;
+    case 0x148: return Number(this.loupeEnabled);
+    case 0x14c: return this.loupeCenter;
+    case 0x13c: return Number(this.scrollEnabled);
+    case 0x140: return this.scrollIndex;
+    case 0x144: return this.scrollLines[this.scrollIndex] & 0x1ff;
+    case 0x138: return Number(this.edgeDouble);
     case 0x12c: return Number(this.transferEnabled);
     case 0x130: return this.transferIndex;
     case 0x134: return this.transfer[this.transferIndex];
@@ -416,12 +977,45 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
 
   write(offset, value) {
    switch (offset) {
+    case 0x170: this.spanFrom=value>>>0;break;
+    case 0x174: this.spanTo=value>>>0;break;
+    case 0x178: this.spanInk=value&0x7fff;break;
+    case 0x17c:
+     this.spanCount=this.span((value>>>12)&7,this.spanFrom,this.spanTo,value&511,this.spanInk,!!(value&0x8000));
+     break;
+    case 0x184: this.spanCount=this.tagSpan(this.spanTo,value&511,(value>>>12)&3);break;
+    case 0x188: this.spanCount=this.taggedSpan((value>>>12)&7,this.spanFrom,this.spanTo,value&511,this.spanInk,value>>>16,!!(value&0x8000));break;
+    case 0x18c: this.shadeEntry(value>>>16,value,!!(value&0x80000000));break;
+    case 0x190: this.spanCount=this.shadeSpan(this.spanTo,value&511,value>>>16&15,!!(value&0x8000));break;
+    case 0x180: {
+     const sheet=value&3;
+     this.videoMode=1;this.drawBank=sheet>>1;this.flip(this.sheets[sheet]);break;
+    }
     case 0x100: this.drawBank = value & 1; break;
     case 0x104: this.flip(); break;
     case 0x10c:
      if (this.videoMode) this.indices[this.drawBank].fill(value);
      else this.banks[this.drawBank].fill(value & 0x7fff);
      break;
+    case 0x15c: {
+     const m=Math.min(512,value&65535),e=Math.min(512,value>>>16);
+     this.stemTrims=m|(e<<16);this.cartridgeMixer?.setTrims(m/256,e/256);break;
+    }
+    case 0x158:
+     this.mixGains=value&0xffffff;this.mixNode?.port.postMessage(this.mixGains);break;
+    case 0x150: case 0x154:
+     if(offset===0x150)this.roomTaps=value&0xffffff;
+     else this.roomMix=(Math.min(96,value>>>8&255)<<8)|(value&255);
+     this.roomNode?.port.postMessage([this.roomTaps,this.roomMix]);break;
+    case 0x148: this.loupeEnabled=!!(value&1); break;
+    case 0x14c: this.loupeCenter=value&0xff01ff; break;
+    case 0x13c: this.scrollEnabled=!!(value&1); break;
+    case 0x140: this.scrollIndex=(value>>>0)%height; break;
+    case 0x144:
+     this.scrollLines[this.scrollIndex]=value<<23>>23;
+     this.scrollIndex=(this.scrollIndex+1)%height;
+     break;
+    case 0x138: this.edgeDouble=!!(value&1); break;
     case 0x12c: this.transferEnabled = !!(value&1); break;
     case 0x130: this.transferIndex = value&255; break;
     case 0x134:
@@ -447,6 +1041,8 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
   dispose() {
    this.disposed = true;
    this.clearKeys();
+   for(const node of this.stemNodes)node.disconnect();
+   this.roomNode?.disconnect();this.mixNode?.disconnect();
    for (const voice of this.voices) {
     if (voice.oscillator) {
      voice.oscillator.stop();
@@ -462,6 +1058,8 @@ if (typeof window !== 'undefined') window.FieldCPU = FieldCPU;
  }
 
  globalThis.FieldDevices = FieldDevices;
+ globalThis.FieldSpatialVoice = fieldSpatialVoice;
+ if(typeof module!=='undefined'&&module.exports)module.exports={FieldRoom,FieldMixer,FieldStereoReply,fieldSpatialVoice};
 })();
 </script><script>'use strict';
 
@@ -550,17 +1148,23 @@ if (typeof window !== 'undefined') window.FieldKernels = FieldKernels;
 
 // Field Station's software rasterizer. Pixel centres and the top/left fill rule
 // make adjacent triangles meet exactly, including when blending a split quad.
+const fieldCoverageRank = new Uint8Array([0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5]);
+
 class FieldRaster {
- constructor(width = 320, height = 240) {
+ constructor(width = 320, height = 240, surfaceTags = null) {
   if (!Number.isSafeInteger(width * height) || !Number.isInteger(width) || !Number.isInteger(height) ||
       width < 1 || height < 1) throw new RangeError('Invalid field raster dimensions');
   this.width = width;
   this.height = height;
   this.pixels = new Uint16Array(width * height);
   this.depth = new Float32Array(width * height);
+  this.surfaceTags = surfaceTags ?? new Uint8Array(Math.ceil(width*height/4));
   this.registers = new Uint32Array(12);
+  this.boxRegisters = new Int32Array(7);
+  this.boxResult = 1;
   this.clearColor = 0;
   this.drawControl = 0;
+  this.textureControl = 0;
   this.triangles = 0;
  }
 
@@ -568,11 +1172,17 @@ class FieldRaster {
   this.clearColor = rgb555 & 0x7fff;
   this.pixels.fill(this.clearColor);
   this.depth.fill(0);
+  this.surfaceTags.fill(0);
+  if(this.waterDepth)this.waterDepth.fill(0);
   this.triangles = 0;
  }
 
- triangle(a, b, c, texture = null, opacity = 1, writeDepth = true) {
-  if (!(opacity > 0 && a.z > 0 && b.z > 0 && c.z > 0)) return;
+ watchWater(enabled){
+  this.waterDepth=enabled?(this.waterSamples??=new Uint16Array(this.depth.length)):null;
+ }
+
+ triangle(a, b, c, texture = null, opacity = 1, writeDepth = true, fog = null, water = false, surfaceTag = 0, coverage = 16) {
+  if (!(coverage > 0 && opacity > 0 && a.z > 0 && b.z > 0 && c.z > 0)) return;
   let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
   if (!Number.isFinite(area) || area === 0) return;
   if (area < 0) {
@@ -606,20 +1216,57 @@ class FieldRaster {
   const tw = texture?.width, th = texture?.height, texels = texture?.pixels;
   const u0 = a.u * tw, uB = (b.u - a.u) * tw * invArea, uC = (c.u - a.u) * tw * invArea;
   const v0 = a.v * th, vB = (b.v - a.v) * th * invArea, vC = (c.v - a.v) * th * invArea;
-  const output = this.pixels, depth = this.depth;
+  // U/Z, V/Z and 1/Z are planes in screen space.
+  const perspective = texture && this.textureControl && (zb !== 0 || zc !== 0);
+  let uq=0, vq=0, uqB=0, uqC=0, vqB=0, vqC=0;
+  if (perspective) {
+   uq=u0*za; vq=v0*za;
+   uqB=(b.u*tw/b.z-uq)*invArea; uqC=(c.u*tw/c.z-uq)*invArea;
+   vqB=(b.v*th/b.z-vq)*invArea; vqC=(c.v*th/c.z-vq)*invArea;
+  }
+  const dqdx=dxB*zb+dxC*zc, dudx=dxB*uqB+dxC*uqC, dvdx=dxB*vqB+dxC*vqC;
+  const haze = fog ? a.haze : 0;
+  const hazeB = fog ? (b.haze - haze) * invArea : 0;
+  const hazeC = fog ? (c.haze - haze) * invArea : 0;
+  const output = this.pixels, depth = this.depth, waterDepth = water&&this.waterDepth;
   for (let y = y0; y <= y1; y++, rowA += dyA, rowB += dyB, rowC += dyC) {
    let ea = rowA, eb = rowB, ec = rowC, index = y * this.width + x0;
+   let blockStart=0, blockEnd=-1, uStart=0, vStart=0, uStep=0, vStep=0;
    for (let x = x0; x <= x1; x++, index++, ea += dxA, eb += dxB, ec += dxC) {
     if (ea < 0 || eb < 0 || ec < 0 || (ea === 0 && !includeA) || (eb === 0 && !includeB) || (ec === 0 && !includeC)) continue;
     const z = Math.fround(za + eb * zb + ec * zc);
     if (z < depth[index]) continue;
+    if (coverage < 16 && fieldCoverageRank[(y & 3) * 4 + (x & 3)] >= coverage) continue;
     if (flat) {
      output[index] = solid;
     } else {
      let red = ra + eb * rb + ec * rc, green = ga + eb * gb + ec * gc, blue = ba + eb * bb + ec * bc;
      let alpha = opacity;
      if (texture) {
-      let tx = Math.floor(u0 + eb * uB + ec * uC), ty = Math.floor(v0 + eb * vB + ec * vC);
+      let tx, ty;
+      if (perspective) {
+       if (x > blockEnd) {
+        const q=za+eb*zb+ec*zc, u=uq+eb*uqB+ec*uqC, v=vq+eb*vqB+ec*vqC;
+        // End on a covered sample. Never extrapolate through an edge or the eye plane.
+        let n=Math.min(7,x1-x);
+        while(n && (ea+n*dxA<0 || eb+n*dxB<0 || ec+n*dxC<0)) n--;
+        blockStart=x; uStart=u/q; vStart=v/q;
+        while(n) {
+         const endQ=q+n*dqdx;
+         const deltaU=(u+n*dudx)/endQ-uStart, deltaV=(v+n*dvdx)/endQ-vStart;
+         // For a rational linear coordinate the chord error is bounded by
+         // |deltaUV * deltaQ| / (4 * minQ). Split until within half a texel.
+         if(n===1 || Math.max(Math.abs(deltaU),Math.abs(deltaV))*Math.abs(n*dqdx)<=2*Math.min(q,endQ)) {
+          uStep=deltaU/n; vStep=deltaV/n; break;
+         }
+         n>>=1;
+        }
+        blockEnd=x+n;
+       }
+       tx=Math.floor(uStart+(x-blockStart)*uStep); ty=Math.floor(vStart+(x-blockStart)*vStep);
+      } else {
+       tx=Math.floor(u0 + eb * uB + ec * uC); ty=Math.floor(v0 + eb * vB + ec * vC);
+      }
       if (texture.repeat) {
        tx %= tw; if (tx < 0) tx += tw;
        ty %= th; if (ty < 0) ty += th;
@@ -630,6 +1277,12 @@ class FieldRaster {
       const coverage = texels[t + 3]; if (!coverage) continue;
       red *= texels[t] / 255; green *= texels[t + 1] / 255; blue *= texels[t + 2] / 255;
       alpha *= coverage / 255;
+      if (fog) {
+       const f = haze + eb * hazeB + ec * hazeC;
+       red += (fog.r - red) * f;
+       green += (fog.g - green) * f;
+       blue += (fog.b - blue) * f;
+      }
      }
      if (alpha < 1) {
       const dst = output[index], under = 1 - alpha;
@@ -639,29 +1292,49 @@ class FieldRaster {
      }
      output[index] = ((red + .5) << 10) | ((green + .5) << 5) | ((blue + .5) | 0);
     }
-    if (writeDepth) depth[index] = z;
+    if (writeDepth) {
+     depth[index] = z;
+     const shift=(index&3)*2,byte=index>>2;
+     this.surfaceTags[byte]=(this.surfaceTags[byte]&~(3<<shift))|((surfaceTag&3)<<shift);
+    }
+    if (waterDepth) waterDepth[index]=Math.max(waterDepth[index],Math.min(65535,Math.round(z*65535)));
    }
   }
+ }
+
+ // Conservative homogeneous clip test. Independent signed coordinate intervals
+ // may overlap a plane even if no corner does; keep those ambiguous groups.
+ boxVisible(bounds) {
+  const w=bounds[6];
+  return w>=0 && bounds[0]<=w && bounds[1]>=-w && bounds[2]<=w && bounds[3]>=-w &&
+         bounds[4]<=w && bounds[5]>=-w;
  }
 
  // Guest command ports. XY are signed 12.4, Z is unsigned 16.16;
  // colour is RGB555, and UV are signed 8.8 (first coordinate in low half).
  read(offset) {
+  if(offset===0x2ac)return this.boxResult;
+  if(offset>=0x290&&offset<0x2ac&&!(offset&3))return this.boxRegisters[(offset-0x290)>>2]>>>0;
   if (offset >= 0x220 && offset < 0x250 && (offset & 3) === 0) return this.registers[(offset - 0x220) >>> 2];
   if (offset === 0x200) return this.clearColor;
   if (offset === 0x204) return this.drawControl;
+  if (offset === 0x20c) return this.textureControl;
   if (offset === 0x208) return this.triangles >>> 0;
   return 0;
  }
 
  write(offset, value) {
+  if(offset===0x2ac){this.boxResult=Number(this.boxVisible(this.boxRegisters));return;}
+  if(offset>=0x290&&offset<0x2ac&&!(offset&3)){this.boxRegisters[(offset-0x290)>>2]=value;return;}
   if (offset >= 0x220 && offset < 0x250 && (offset & 3) === 0) {
    this.registers[(offset - 0x220) >>> 2] = value;
   } else if (offset === 0x200) {
    this.clear(value);
+  } else if (offset === 0x20c) {
+   this.textureControl=value&1;
   } else if (offset === 0x204) {
    this.drawControl = value >>> 0;
-   this.triangle(this.vertex(0), this.vertex(4), this.vertex(8), null, (value & 255) / 255, !!(value & 256));
+   this.triangle(this.vertex(0), this.vertex(4), this.vertex(8), null, (value & 255) / 255, !!(value & 256), null, false, value>>>9&3);
   }
  }
 
@@ -678,7 +1351,7 @@ if (typeof globalThis !== 'undefined') globalThis.FieldRaster = FieldRaster;
 </script><script>'use strict';
 
 // Survey map video unit. The SDK supplies camera coefficients and a fog pen.
-// Map cells are interleaved quarter-pace height and RGB332 ink in guest RAM.
+// Map cells are interleaved quarter-pace height and color ink in guest RAM.
 class FieldReliefPlane {
  constructor(ram){
   this.ram=ram;
@@ -700,13 +1373,14 @@ class FieldReliefPlane {
   if(port>=0x280&&port<0x28c)this.comb[(port-0x280)>>2]=value;
   if(port<0x278)this.registers[(port-0x260)>>2]=value;
  }
- draw(raster,camera,fog){
+ draw(raster,camera,fog,light,fogDensity){
   this.crossings=0;
   const [control,wet,salt]=this.comb,step=control&255,datum=control>>>8;
   if(step)this.previous.fill(-1);
-  const [base,enabled,originX,originZ,pitch,range]=this.registers;
+  const [base,enabled,originX,originZ,cellFormat,range]=this.registers;
+  const pitch=cellFormat&255,highColor=Boolean(cellFormat&0x100),cellSize=highColor?3:2;
   this.samples=0;this.covered=0;
-  if(!enabled||base<0||base+131072>this.ram.length||pitch<1)return false;
+  if(!enabled||base<0||base+cellSize*65536>this.ram.length||pitch<1)return false;
   const cam=camera.matrixWorld.elements,lens=camera.projectionMatrix.elements;
   const length=Math.hypot(cam[8],cam[10]);
   if(length<.65||Math.abs(cam[1])>.11)return false;
@@ -717,15 +1391,20 @@ class FieldReliefPlane {
   this.skyline.fill(height);
   const mist=[fog.r,fog.g,fog.b].map(c=>Math.sqrt(Math.max(0,c))*31);
   const eyeX=cam[12],eyeY=cam[13],eyeZ=cam[14],ferry=enabled===2;
+  // The ferry deliberately gathers low mist. Overland hollows need a foggy
+  // atmosphere before they get an extra layer over the shared distance haze.
+  const pooling=ferry?.43:.11*Math.max(0,Math.min(1,((fogDensity??.006)-.006)*125));
   for(let band=0;band<64;band++){
    const d=range+band*(ferry?3.35:4.15),wide=d*length/lens[0];
+   const mistAtDistance=Number.isFinite(fogDensity)?1-Math.exp(-((d*length*fogDensity)**2)):
+    Math.min(.92,.16+band*.008);
    const rowX=Math.round(256*(eyeX+d*forwardX+rightX*wide*(-1+lens[8]+1/columns)-originX)/pitch);
    const rowZ=Math.round(256*(eyeZ+d*forwardZ+rightZ*wide*(-1+lens[8]+1/columns)-originZ)/pitch);
    const dx=Math.round(256*rightX*wide*2/(pitch*columns)),dz=Math.round(256*rightZ*wide*2/(pitch*columns));
    for(let col=0,fx=rowX,fz=rowZ;col<columns;col++,fx+=dx,fz+=dz){
     const x=fx>>8,z=fz>>8;
     if(x<0||x>255||z<0||z>255){if(step)this.previous[col]=-1;continue}
-    const k=base+2*(x+(z<<8)),ink=this.ram[k+1];this.samples++;
+    const k=base+cellSize*(x+(z<<8)),ink=this.ram[k+1]|(highColor?this.ram[k+2]<<8:0);this.samples++;
     if(!ink){if(step)this.previous[col]=-1;continue}
     const elevation=this.ram[k],h=(elevation-24)*.25,relative=h-eyeY;
     let seam=false;
@@ -740,10 +1419,20 @@ class FieldReliefPlane {
     if(line>=bottom)continue;
     this.skyline[col]=line;
     const low=1-Math.max(0,Math.min(1,(h-(ferry?.42:1.20))/(ferry?6:4)));
-    const haze=Math.min(.92,.16+band*.008+(ferry?.43:.31)*low);
-    const r=((ink>>5)*4.0+2)*(1-haze)+mist[0]*haze;
-    const g=(((ink>>2)&7)*4.0+2)*(1-haze)+mist[1]*haze;
-    const b=((ink&3)*9+2)*(1-haze)+mist[2]*haze;
+    // Use the foreground's distance haze and add extra mist in hollows.
+    const haze=Math.min(.97,mistAtDistance+(1-mistAtDistance)*pooling*low);
+    let r=highColor?(ink>>10)&31:(ink>>5)*4+2;
+    let g=highColor?(ink>>5)&31:((ink>>2)&7)*4+2;
+    let b=highColor?ink&31:(ink&3)*9+2;
+    if(light){
+     r=Math.min(31,Math.sqrt(r*r*light.r*(1-haze)+mist[0]*mist[0]*haze));
+     g=Math.min(31,Math.sqrt(g*g*light.g*(1-haze)+mist[1]*mist[1]*haze));
+     b=Math.min(31,Math.sqrt(b*b*light.b*(1-haze)+mist[2]*mist[2]*haze));
+    }else{
+     r=r*(1-haze)+mist[0]*haze;
+     g=g*(1-haze)+mist[1]*haze;
+     b=b*(1-haze)+mist[2]*haze;
+    }
     let color=((r+.5)<<10)|((g+.5)<<5)|(b+.5);
     const q=1/viewZ;
     if(step&&elevation<datum)color=quarterPen(color,wet);
@@ -871,37 +1560,63 @@ class FieldVideo {
   this.wake.version=src.version;return this.wake;
  }
 
+ // Enclose the transformed local box along each homogeneous clip axis.
+ // Round outward for the device's signed 16.16 input and fail open on overflow.
+ sceneryVisible(box,m,out){
+  const lo=box.min,hi=box.max;
+  for(let axis=0;axis<4;axis++){
+   const a=m[axis],b=m[axis+4],c=m[axis+8],d=m[axis+12];
+   const high=Math.ceil(65536*(d+a*(a<0?lo.x:hi.x)+b*(b<0?lo.y:hi.y)+c*(c<0?lo.z:hi.z)));
+   if(!(high>=-2147483648&&high<=2147483647))return true;
+   if(axis===3){out[6]=high;break;}
+   const low=Math.floor(65536*(d+a*(a<0?hi.x:lo.x)+b*(b<0?hi.y:lo.y)+c*(c<0?hi.z:lo.z)));
+   if(!(low>=-2147483648&&low<=2147483647))return true;
+   out[axis*2]=low;out[axis*2+1]=high;
+  }
+  return this.raster.boxVisible(out);
+ }
+
  draw(scene,camera,T,options={}){
   scene.updateMatrixWorld();camera.updateWorldMatrix(true,false);
   if(!this.temp){
    this.temp={frustum:new T.Frustum(),clip:new T.Matrix4(),matrix:new T.Matrix4(),instance:new T.Matrix4(),
-    modelView:new T.Matrix4(),normal:new T.Matrix3(),sphere:new T.Sphere(),world:new T.Vector3(),
-    pos:new T.Vector3(),n:new T.Vector3(),dir:new T.Vector3(),side:new T.Vector3(),colour:new T.Color()};
+    modelView:new T.Matrix4(),normal:new T.Matrix3(),sphere:new T.Sphere(),clipBounds:new Int32Array(7),reliefLight:new T.Color(),world:new T.Vector3(),
+    pos:new T.Vector3(),eye:new T.Vector3(),n:new T.Vector3(),dir:new T.Vector3(),side:new T.Vector3(),colour:new T.Color()};
   }
   const r=this.raster,t=this.temp;
+  r.watchWater(options.groundMist);
   t.frustum.setFromProjectionMatrix(t.clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
   const bg=scene.background?.isColor?scene.background:scene.fog?.color;
   r.clear(bg?(Math.round(this.encode(bg.r)*31)<<10)|(Math.round(this.encode(bg.g)*31)<<5)|Math.round(this.encode(bg.b)*31):0);
   if(options.background)options.background(r);
-  const relief=options.relief,reliefDrawn=relief&&bg&&relief.draw(r,camera,bg);
+  const relief=options.relief;
   const meshes=[],lights={sun:null,sky:null,points:[]};let wakes=null;
-  const stats={meshes:0,instances:0,triangles:0,culled:0,reliefSamples:relief?.samples??0,reliefPixels:relief?.covered??0};
+  const stats={visited:0,groupsCulled:0,meshes:0,instances:0,triangles:0,culled:0,reliefSamples:0,reliefPixels:0};
   const visit=node=>{
+   stats.visited++;
    if(!node.visible)return;
+   // Opt-in local AABB encloses every descendant. These scenery-only groups
+   // exclude lights, wake sources and any child that can leave the box.
+   const box=node.userData.fieldSceneryBox;
+   if(box&&!this.sceneryVisible(box,t.matrix.multiplyMatrices(t.clip,node.matrixWorld).elements,t.clipBounds)){
+    stats.groupsCulled++;return;
+   }
    if(node.isLOD&&node.autoUpdate)node.update(camera);
    if(node.layers.test(camera.layers)){
     if(node.isDirectionalLight&&!lights.sun)lights.sun=node;
     else if(node.isHemisphereLight&&!lights.sky)lights.sky=node;
     else if(node.isPointLight)lights.points.push(node);
     else if(node.isMesh||node.isSprite){
-     const mat=node.material,uniforms=mat.uniforms;
+     const mat=node.material,grouped=Array.isArray(mat),uniforms=mat?.uniforms;
+     const active=grouped?mat.some(m=>m&&m.visible!==false):mat&&mat.visible!==false;
      if(uniforms?.displacement&&uniforms?.density)wakes=uniforms;
      // The screen-aligned painted sky is composited by the background unit.
-     if(!uniforms?.wood&&!node.userData.fieldSky&&mat.visible!==false){
+     if(!uniforms?.wood&&!node.userData.fieldSky&&active){
       if(node.frustumCulled&&!node.isSprite&&!t.frustum.intersectsObject(node))stats.culled++;
       else{
        const w=node.matrixWorld.elements,v=camera.matrixWorldInverse.elements;
-       meshes.push({node,z:-(v[2]*w[12]+v[6]*w[13]+v[10]*w[14]+v[14])});
+       const transparent=grouped?mat.every(m=>!m||m.visible===false||m.transparent):!!mat.transparent;
+       meshes.push({node,transparent,z:-(v[2]*w[12]+v[6]*w[13]+v[10]*w[14]+v[14])});
       }
      }
     }
@@ -912,12 +1627,40 @@ class FieldVideo {
   const sun=lights.sun;
   if(sun)t.dir.setFromMatrixPosition(sun.matrixWorld).sub(t.pos.setFromMatrixPosition(sun.target.matrixWorld)).normalize();
   else t.dir.set(-.55,.72,-.43);
+  const sky=lights.sky;
+  const atmosphericFog=scene.fog;
+  const fog=options.groundMist&&atmosphericFog?.isFogExp2?{
+   ...atmosphericFog,density:Math.max(.003,atmosphericFog.density-options.groundMist.redistribute)
+  }:atmosphericFog;
+  let reliefDrawn=false;
+  if(relief&&bg){
+   const irradiance=t.reliefLight;
+   const daylight=sun?Math.max(0,t.dir.y)*sun.intensity/Math.PI:0;
+   const ambient=sky?sky.intensity/Math.PI:.26;
+   irradiance.setRGB(ambient*(sky?.color.r??1)+daylight*(sun?.color.r??1),
+    ambient*(sky?.color.g??1)+daylight*(sun?.color.g??1),
+    ambient*(sky?.color.b??1)+daylight*(sun?.color.b??1));
+   reliefDrawn=relief.draw(r,camera,fog?.color??bg,irradiance,fog?.density);
+   stats.reliefSamples=relief.samples??0;stats.reliefPixels=relief.covered??0;
+  }
   // Fixed order for ink layers, front-to-back solids, back-to-front transparents.
   meshes.sort((a,b)=>a.node.renderOrder-b.node.renderOrder||
-   (+!!a.node.material.transparent)-(+!!b.node.material.transparent)||
-   (a.node.material.transparent?b.z-a.z:a.z-b.z));
-  const frame={T,camera,lights,stats,fog:scene.fog,wakes,wake:this.wakeMap(wakes),
+   (+a.transparent)-(+b.transparent)||(a.transparent?b.z-a.z:a.z-b.z));
+  const landmarks=[];
+  if(reliefDrawn)for(const {node:anchor,radius} of options.farLandmarks??[]){
+   t.pos.setFromMatrixPosition(anchor.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+   const z=-t.pos.z;
+   if(z>radius&&z<=camera.far+radius){
+    const center=r.width*.5*(1+(camera.projectionMatrix.elements[0]*t.pos.x/z)-camera.projectionMatrix.elements[8]);
+    const extent=r.width*.5*camera.projectionMatrix.elements[0]*radius/(z-radius);
+    if(center+extent>0&&center-extent<r.width)
+     landmarks.push({left:center-extent,right:center+extent,far:z+radius});
+   }
+  }
+  const fogInk=fog&&{r:31*this.encode(fog.color.r),g:31*this.encode(fog.color.g),b:31*this.encode(fog.color.b)};
+  const frame={T,camera,lights,stats,fog,fogInk,wakes,wake:this.wakeMap(wakes),landmarks,
    reliefLimit:reliefDrawn?relief.registers[5]+19:Infinity};
+  const eye=t.eye.setFromMatrixPosition(camera.matrixWorld);
   for(const {node} of meshes){
    stats.meshes++;
    if(node.isInstancedMesh){
@@ -926,8 +1669,21 @@ class FieldVideo {
      const g=node.geometry;if(!g.boundingSphere)g.computeBoundingSphere();
      t.sphere.copy(g.boundingSphere).applyMatrix4(t.matrix);
      if(!t.frustum.intersectsSphere(t.sphere)){stats.culled++;continue;}
+     let coverage=16;
+     if(node.userData.sceneryFade){
+      const reach=Math.min(9,t.sphere.radius);
+      const x=t.sphere.center.x-eye.x,z=t.sphere.center.z-eye.z;
+      const end=133+reach,distanceSquared=x*x+z*z;
+      if(distanceSquared>=end*end){stats.culled++;continue;}
+      const start=end-36;
+      if(distanceSquared>start*start){
+       const fade=(end-Math.sqrt(distanceSquared))/36;
+       coverage=Math.round(16*fade*fade*(3-2*fade));
+       if(!coverage){stats.culled++;continue;}
+      }
+     }
      if(node.instanceColor)node.getColorAt(i,t.colour);
-     this.submit(node,t.matrix,node.instanceColor?t.colour:null,frame);stats.instances++;
+     this.submit(node,t.matrix,node.instanceColor?t.colour:null,frame,coverage);stats.instances++;
     }
    }else if(node.isSprite){
     // Sprite geometry is a unit quad in the camera plane.
@@ -940,18 +1696,18 @@ class FieldVideo {
   return stats;
  }
 
- submit(node,world,instance,frame){
+ submit(node,world,instance,frame,coverage=16){
   const g=node.geometry;
   if(!g?.attributes.position)return;
   const material=node.material;
   if(Array.isArray(material)){
    for(const group of g.groups){
-    const m=material[group.materialIndex];if(m?.visible)this.surface(node,world,instance,frame,m,group.start,group.count);
+    const m=material[group.materialIndex];if(m?.visible)this.surface(node,world,instance,frame,m,group.start,group.count,coverage);
    }
-  }else this.surface(node,world,instance,frame,material,0,Infinity);
+  }else this.surface(node,world,instance,frame,material,0,Infinity,coverage);
  }
 
- surface(node,matrix,instance,frame,mat,first,count){
+ surface(node,matrix,instance,frame,mat,first,count,coverage){
   const titleWater=!!node.userData.titleMaterial;
   const g=titleWater?this.titleSurface(frame.T,node.geometry):node.geometry;
   const at=g.attributes,positions=at.position,indices=g.index;
@@ -1064,9 +1820,14 @@ class FieldVideo {
     }
     red=red*lr+(mat.emissive?.r??0);green=green*lg+(mat.emissive?.g??0);blue=blue*lb+(mat.emissive?.b??0);
    }
+   v.haze=0;
    if(useFog){
     const f=fog.isFogExp2?1-Math.exp(-((v.z*fog.density)**2)):Math.max(0,Math.min(1,(v.z-fog.near)/(fog.far-fog.near)));
-    red+=(fog.color.r-red)*f;green+=(fog.color.g-green)*f;blue+=(fog.color.b-blue)*f;
+    // Texture ink must never tint the fog itself.
+    if(tex)v.haze=f;
+    else{
+     red+=(fog.color.r-red)*f;green+=(fog.color.g-green)*f;blue+=(fog.color.b-blue)*f;
+    }
    }
    const boost=warp?255/222:1;
    v.r=Math.min(1,this.encode(red)*boost);v.g=Math.min(1,this.encode(green)*boost);v.b=Math.min(1,this.encode(blue)*boost);
@@ -1095,11 +1856,21 @@ class FieldVideo {
     const level=span>area*8?3:span>area*4?2:span>area*2?1:0;
     sample=tex.levels[Math.min(tex.levels.length-1,level)];
    }
-   stats.triangles++;raster.triangle(a,b,c,sample,opacity,mat.depthWrite!==false);
+   stats.triangles++;raster.triangle(a,b,c,sample,opacity,mat.depthWrite!==false,useFog&&sample?frame.fogInk:null,
+    water&&mat.depthWrite===false&&opacity>.48,node.userData.surfaceTag||0,coverage);
   };
   for(let i=start;i+2<end;i+=3){
    const a=this.vertices[indices?indices.getX(i):i],b=this.vertices[indices?indices.getX(i+1):i+1],c=this.vertices[indices?indices.getX(i+2):i+2];
-   if(node.userData.terrainGeometry&&Math.min(a.z,b.z,c.z)>frame.reliefLimit&&Math.max(a.z,b.z,c.z)<239)continue;
+   const nearest=Math.min(a.z,b.z,c.z);
+   if(node.userData.terrainGeometry&&nearest>frame.reliefLimit&&Math.max(a.z,b.z,c.z)<239){
+    if(!frame.landmarks.length)continue;
+    // The relief plane still covers the horizon around the landmark.
+    // Keep exact foreground triangles in its screen columns to hide it
+    // behind sharp ridges or banks that a relief sample can miss.
+    if(a.z>far)project(a);if(b.z>far)project(b);if(c.z>far)project(c);
+    const left=Math.min(a.x,b.x,c.x),right=Math.max(a.x,b.x,c.x);
+    if(!frame.landmarks.some(anchor=>nearest<anchor.far&&right>=anchor.left&&left<=anchor.right))continue;
+   }
    if(a.z<near&&b.z<near&&c.z<near||a.z>far&&b.z>far&&c.z>far)continue;
    if(a.z>=near&&b.z>=near&&c.z>=near&&a.z<=far&&b.z<=far&&c.z<=far){emit(a,b,c);continue;}
    let polygon=[a,b,c];
@@ -1118,7 +1889,7 @@ class FieldVideo {
    const insideB=near?b.z>=depth:b.z<=depth;
    if(insideA!==insideB){
     const t=(depth-a.z)/(b.z-a.z),p={z:depth};
-    for(const k of ['cx','cy','r','g','b','u','v','a'])p[k]=a[k]+(b[k]-a[k])*t;
+    for(const k of ['cx','cy','r','g','b','u','v','a','haze'])p[k]=a[k]+(b[k]-a[k])*t;
     out.push(p);
    }
    if(insideB)out.push(b);a=b;insideA=insideB;
@@ -1155,6 +1926,80 @@ class FieldOverlays {
    return (c<<3)|(c>>2);
   };
   return channel(.67)<<16 | channel(.57)<<8 | channel(.4);
+ }
+
+ groundMist(camera,fog,volumes,devices){
+  const {width,height,depth,waterDepth,pixels}=this.raster;
+  const bank=devices.drawBank,scratch=1-bank,row=height-1;
+  // The prior picture is already latched in scanout. Borrow one row of its
+  // bank during picture build, then key-copy the covered portions into RGB555.
+  const line=devices.banks[scratch].subarray(row*width,(row+1)*width);
+  const key=0x7c1f,source=(scratch<<24)|(row<<16);
+  const channel=v=>this.channel[Math.round(4096*Math.min(1,Math.max(0,v)))];
+  const red=channel(fog.r*.85+.025),green=channel(fog.g*.89+.043),blue=channel(fog.b*.92+.058);
+  const m=camera.matrixWorld.elements,p=camera.projectionMatrix.elements,farDepth=1/camera.far;
+  const prepared=volumes.map(v=>{
+   const cos=Math.cos(v.yaw),sin=Math.sin(v.yaw);
+   const c=cos/v.across,s=sin/v.across,t=sin/v.along,u=cos/v.along;
+   const x=m[12]-v.x,y=(m[13]-v.y)/v.height,z=m[14]-v.z;
+   const o=x*c-z*s,q=x*t+z*u;
+   return {c,s,t,u,o,y,q,h:1/v.height,k:o*o+y*y+q*q-1,density:v.density};
+  });
+  const stride=4,groups=Math.ceil(width/stride),bands=prepared.length;
+  const length=groups*bands*2;
+  if(!this.mistRanges||this.mistRanges.length<length)this.mistRanges=new Float32Array(length);
+  const limits=this.mistRanges;
+  let touched=0;
+  for(let y=0;y<height;y++){
+   if((y&1)===0){
+    const cy=(1-2*Math.min(height-.5,y+1)/height+p[9])/p[5];
+    for(let g=0;g<groups;g++){
+     const cx=(2*Math.min(width-.5,g*stride+stride/2)/width-1+p[8])/p[0];
+     const x=m[0]*cx+m[4]*cy-m[8],h=m[1]*cx+m[5]*cy-m[9],z=m[2]*cx+m[6]*cy-m[10];
+     for(let i=0;i<bands;i++){
+      const v=prepared[i],dx=x*v.c-z*v.s,dy=h*v.h,dz=x*v.t+z*v.u;
+      const a=dx*dx+dy*dy+dz*dz,b=dx*v.o+dy*v.y+dz*v.q,disc=b*b-a*v.k;
+      let near=0,far=0;
+      if(disc>0){
+       const root=Math.sqrt(disc);
+       near=Math.max(camera.near,(-b-root)/a);far=Math.min(camera.far,(-b+root)/a);
+      }
+      const at=(g*bands+i)*2;
+      limits[at]=near;limits[at+1]=Math.max(near,far);
+     }
+    }
+   }
+   let first=width,last=-1;
+   for(let g=0;g<groups;g++){
+    const start=g*bands*2;
+    let hasVolume=false;
+    for(let i=start;i<start+bands*2;i+=2)if(limits[i+1]>limits[i]){hasVolume=true;break}
+    if(!hasVolume)continue;
+    for(let x=g*stride;x<Math.min(width,(g+1)*stride);x++){
+     const index=y*width+x;
+     const stop=1/Math.max(depth[index],waterDepth?waterDepth[index]/65535:0,farDepth);
+     let optical=0;
+     for(let i=0;i<bands;i++){
+      const j=start+2*i;
+      const path=Math.min(stop,limits[j+1])-limits[j]-.75;
+      if(path>0)optical=Math.max(optical,path*prepared[i].density);
+     }
+     const mix=Math.min(29,Math.round(32*optical/(1+optical)));
+     if(!mix)continue;
+     const base=pixels[index],keep=32-mix;
+     const r=(keep*(base>>10&31)+mix*red+16)>>5;
+     const g=(keep*(base>>5&31)+mix*green+16)>>5;
+     const b=(keep*(base&31)+mix*blue+16)>>5;
+     const color=r<<10|g<<5|b;
+     if(color===base)continue;
+     if(last<0)line.fill(key);
+     line[x]=color===key?key-1:color;
+     first=Math.min(first,x);last=x;
+    }
+   }
+   if(last>=first)touched+=devices.span(3,source|first,(bank<<24)|(y<<16)|first,last-first+1,key,true);
+  }
+  return touched;
  }
 
  readImage(image,width,height) {
@@ -1201,6 +2046,8 @@ class FieldOverlays {
   const key=[color,sky && bg.uuid,sky && bg.version,!!wood,!!inlet,wood && u.wood.value.uuid,inlet && u.inlet.value.uuid,
    strength,tint?.r,tint?.g,tint?.b,bearing?.x,bearing?.y,!!scene.fog,m[0],m[1],m[2],m[4],m[5],m[6],m[8],m[9],m[10],p[0],p[5],p[8],p[9],
    field?.plate.value.uuid,field?.light.value,field?.cover.value,field?.drift.value,field?.driftZ?.value,
+   field?.deck?.value,field?.high?.value,field?.rain?.value,field?.highDrift?.value.x,field?.highDrift?.value.y,
+   field?.tower?.value,field?.towerAxis?.value.x,field?.towerAxis?.value.y,field?.virga?.value,
    field?.solar.value.toArray().join(),field?.lunar.value.toArray().join(),field?.sidereal.value,
    field?.planets.value.map(v=>v.toArray().join()).join()].join('|');
   if(this.backKey!==key) {
@@ -1218,17 +2065,24 @@ class FieldOverlays {
   const cloud=this.cloudInk??=new Uint8Array(nx*ny);
   const {data,width:tw,height:th}=field.plate.value.image;
   const horizon=field.horizon.value,light=field.light.value,cover=field.cover.value;
+  const deck=field.deck?.value??0,high=field.high?.value??0,rain=field.rain?.value??0,highDrift=field.highDrift?.value;
+  const tower=field.tower?.value??0,towerAxis=field.towerAxis?.value,anvil=tower>.02?field.anvil.value.image.data:null;
+  const virga=field.virga?.value??0;
   const sun=field.solar.value,moon=field.lunar.value,drift=field.drift.value;
   const smooth=(v,a,b)=>{const t=Math.max(0,Math.min(1,(v-a)/(b-a)));return t*t*(3-2*t)};
   const pen=(r,g,b)=>(channel[Math.min(4096,Math.round(r*4096))]<<10)|
    (channel[Math.min(4096,Math.round(g*4096))]<<5)|channel[Math.min(4096,Math.round(b*4096))];
   const top=[.016+.134*light,.024+.286*light,.055+.435*light];
-  const ink=[.067+(.703-.32*cover)*light,.081+(.679-.26*cover)*light,.115+(.575-.17*cover)*light];
+  const ink=[.067+(.723-.55*rain)*light,.081+(.729-.55*rain)*light,.115+(.645-.47*rain)*light];
+  const thin=[.042+.598*light,.053+.657*light,.083+.707*light];
+  const shaft=[.035+.07*light,.051+.104*light,.077+.113*light];
   // Three inks from one density lookup, matching the cartridge preview.
   const trim=(1-smooth(Math.abs(sun.y),.03,.27))*(1-cover);
-  const rim=[ink[0]*1.14+.22*trim,ink[1]*1.14+.085*trim,ink[2]*1.14+.024*trim];
-  const shade=ink.map(v=>v*(.83-.10*cover)),driftZ=field.driftZ?.value??0;
-  const threshold=.77-.39*cover,first=p[8]/p[0]-1/p[0],stride=4/(width*p[0]);
+  const rim=[ink[0]*(1.11-.08*rain)+.22*trim*(1-rain),ink[1]*(1.11-.08*rain)+.085*trim*(1-rain),
+   ink[2]*(1.11-.08*rain)+.024*trim*(1-rain)];
+  const shade=ink.map(v=>v*(.87-.23*rain)),driftZ=field.driftZ?.value??0;
+  const threshold=.78-.36*cover-.35*deck,band=threshold+.066+.09*deck;
+  const first=p[8]/p[0]-1/p[0],stride=4/(width*p[0]);
   const base=pen(horizon.r,horizon.g,horizon.b),slope=Math.abs(m[1]/p[0]);
   for(let j=0;j<ny;j++){
    const v=(1-2*(2*j+1)/height+p[9])/p[5],row=2*j*width;
@@ -1240,26 +2094,55 @@ class FieldOverlays {
    }
    for(let i=0,u=first+stride*.5;i<nx;i++,u+=stride){
     const rx=m[0]*u+m[4]*v-m[8],ry=m[1]*u+m[5]*v-m[9],rz=m[2]*u+m[6]*v-m[10];
-    const y=Math.max(0,ry/Math.sqrt(rx*rx+ry*ry+rz*rz)),f=smooth(y,0,.72);
-    let c=0,paint=ink;
-    if(y>.014){
+    const inv=1/Math.sqrt(rx*rx+ry*ry+rz*rz),y=Math.max(0,ry*inv),f=smooth(y,0,.72);
+    let c=0,veil=0,paint=ink;
+    if(y>.01){
      // Same curved cloud deck as the preview shader. The horizon stays finite.
-     const scale=y/(ry*(.42+y));
+     const scale=inv/(.42+y);
      const uCloud=(.5+drift+.56*rx*scale)*tw-.5,vCloud=(.21+driftZ+.96*rz*scale)*th-.5;
      const u0=Math.floor(uCloud),v0=Math.floor(vCloud),fu=uCloud-u0,fv=vCloud-v0;
      const left=(u0&(tw-1))*4,right=((u0+1)&(tw-1))*4;
      const lower=(v0&(th-1))*tw*4,upper=((v0+1)&(th-1))*tw*4;
-     const bottom=data[lower+left]*(1-fu)+data[lower+right]*fu;
-     const top=data[upper+left]*(1-fu)+data[upper+right]*fu;
-     const density=(bottom*(1-fv)+top*fv)/255;
-     c=.88*smooth(density,threshold,threshold+.055)*smooth(y,.014,.145);
+     const ll=lower+left,lr=lower+right,ul=upper+left,ur=upper+right;
+     const puff=((data[ll]*(1-fu)+data[lr]*fu)*(1-fv)+(data[ul]*(1-fu)+data[ur]*fu)*fv)/255;
+     const sheet=deck?((data[ll+3]*(1-fu)+data[lr+3]*fu)*(1-fv)+(data[ul+3]*(1-fu)+data[ur+3]*fu)*fv)/255:puff;
+     const density=puff+(sheet-puff)*deck;
+     c=(.91+.08*deck)*smooth(density,threshold,band)*smooth(y,.01,.13-.08*deck);
      if(density<threshold+.11)paint=rim;
      else if(density>threshold+.23)paint=shade;
+     if(high>.07&&y>.09&&c<.97){
+      const scale=inv/(.67+y),u=Math.floor((.3+highDrift.x+.36*rx*scale)*tw)&(tw-1);
+      const v=Math.floor((.2+highDrift.y+.61*rz*scale)*th)&(th-1);
+      veil=.42*high*(1-.74*deck)*smooth(data[(v*tw+u)*4+2]/255,.57,.82)*smooth(y,.09,.34);
+     }
     }
-    cloud[j*nx+i]=Math.round(c*255);
-    const color=pen((horizon.r+(top[0]-horizon.r)*f)*(1-c)+paint[0]*c,
-     (horizon.g+(top[1]-horizon.g)*f)*(1-c)+paint[1]*c,
-     (horizon.b+(top[2]-horizon.b)*f)*(1-c)+paint[2]*c);
+    const clear=(1-c)*(1-veil),wisp=(1-c)*veil;
+    let red=(horizon.r+(top[0]-horizon.r)*f)*clear+thin[0]*wisp+paint[0]*c;
+    let green=(horizon.g+(top[1]-horizon.g)*f)*clear+thin[1]*wisp+paint[1]*c;
+    let blue=(horizon.b+(top[2]-horizon.b)*f)*clear+thin[2]*wisp+paint[2]*c;
+    let obscured=c+(1-c)*veil;
+    // Skip the extra lookup outside the storm's bearing and screen-space bounds.
+    if(anvil&&ry>=0){
+     const forward=rx*towerAxis.x+rz*towerAxis.y;
+     if(forward*inv>.04){
+      const u=(.5+(-rx*towerAxis.y+rz*towerAxis.x)*.81/forward)*64,v=(.023+ry*1.53/forward)*64;
+      if(u>=0&&u<64&&v>=0&&v<64){
+       const at=(Math.floor(v)*64+Math.floor(u))*4;
+       let curtain=anvil[at+2];
+       if(virga>.025){
+        const fallY=(v-64*.18*virga)/(1-.46*virga);
+        curtain=fallY<0||fallY>64*.38?0:anvil[(Math.floor(fallY)*64+Math.floor(u))*4+2];
+       }
+       const a=anvil[at]*tower/255,fall=curtain*tower*.69/255,tone=anvil[at+1]/255;
+       red=(red+(shaft[0]-red)*fall)*(1-a)+(.038+(.132+.59*tone)*light)*a;
+       green=(green+(shaft[1]-green)*fall)*(1-a)+(.048+(.17+.58*tone)*light)*a;
+       blue=(blue+(shaft[2]-blue)*fall)*(1-a)+(.077+(.19+.56*tone)*light)*a;
+       obscured+=(1-obscured)*(a+(1-a)*fall);
+      }
+     }
+    }
+    cloud[j*nx+i]=Math.round(obscured*255);
+    const color=pen(red,green,blue);
     const at=row+2*i;
     output[at]=output[at+1]=output[at+width]=output[at+width+1]=color;
    }
@@ -1680,6 +2563,251 @@ window.FieldKeyboard=class {
 };
 </script><script>'use strict';
 
+// Sample voice unit shared by the cartridge SDK and the audio worklet.
+class FieldPcmVoices {
+ constructor(outputRate){
+  this.outputRate=outputRate;
+  this.voices=[];
+ }
+
+ start(sample,{rate=1,gain=1,pan=0}={}){
+  if(!sample?.pcm?.length||!(sample.sampleRate>0))return null;
+  const {pcm,loopStart,loopEnd}=sample;
+  const loop=Number.isInteger(loopStart)&&Number.isInteger(loopEnd)&&
+   loopStart>=0&&loopEnd<=pcm.length&&loopEnd-loopStart>=2;
+  const voice={sample,loop,phase:0,rate,gain,pan,releaseFrames:0,releaseLeft:0};
+  if(this.voices.length===24){
+   const released=this.voices.findIndex(voice=>voice.releaseFrames>0);
+   this.voices.splice(Math.max(0,released),1);
+  }
+  this.voices.push(voice);
+  return voice;
+ }
+
+ stop(voice,seconds=.035){
+  if(!voice)return;
+  if(seconds<=0){
+   const index=this.voices.indexOf(voice);
+   if(index>=0)this.voices.splice(index,1);
+  }else if(!voice.releaseFrames){
+   voice.releaseFrames=voice.releaseLeft=Math.max(1,Math.round(this.outputRate*seconds));
+  }
+ }
+
+ // Latch up to sixteen relative pitch/level pairs. One divider clocks both.
+ setSequence(voice,steps,framesPerStep,panSlewFrames=0){
+  if(!this.voices.includes(voice))return false;
+  if(steps===null){voice.sequence=null;return true}
+  if(!Array.isArray(steps)||steps.length<1||steps.length>16||
+     !Number.isInteger(framesPerStep)||framesPerStep<1||framesPerStep>65535||
+     !Number.isInteger(panSlewFrames)||panSlewFrames<0||panSlewFrames>framesPerStep)return false;
+  const table=[];
+  for(const entry of steps){
+   if(!Array.isArray(entry))return false;
+   const [pitch,level,panOffset=0]=entry;
+   if(!Number.isInteger(pitch)||pitch< -24||pitch>24||
+      !Number.isInteger(level)||level<0||level>64||
+      !Number.isInteger(panOffset)||Math.abs(panOffset)>64)return false;
+   table.push({ratio:2**(pitch/12),level:level/64,panOffset:panOffset/64});
+  }
+  voice.sequence={table,framesPerStep,panSlewFrames,index:0,previous:0,remaining:framesPerStep};
+  return true;
+ }
+
+ clear(){this.voices.length=0}
+
+ render(left,right,volume=1){
+  let active=0;
+  for(const voice of this.voices){
+   const {pcm,sampleRate,loopStart,loopEnd}=voice.sample;
+   const baseStep=voice.rate*sampleRate/this.outputRate;
+   const step=Math.min(16,Math.max(1/256,baseStep));
+   const sequence=voice.sequence;
+   const end=voice.loop?loopEnd:pcm.length;
+   const angle=(Math.max(-1,Math.min(1,voice.pan))+1)*Math.PI/4;
+   const gain=voice.gain*volume;
+   const gainL=Math.cos(angle)*gain,gainR=Math.sin(angle)*gain;
+   // Cache relative step pans until the cartridge moves the voice.
+   if(sequence&&sequence.basePan!==voice.pan){
+    for(const entry of sequence.table){
+     const pan=Math.max(-1,Math.min(1,voice.pan+entry.panOffset));
+     const angle=(pan+1)*Math.PI/4;
+     entry.left=Math.cos(angle);
+     entry.right=Math.sin(angle);
+    }
+    sequence.basePan=voice.pan;
+   }
+   let phase=voice.phase,remaining=voice.releaseLeft;
+   for(let i=0;i<left.length&&phase<end&&(!voice.releaseFrames||remaining>0);i++){
+    const index=Math.floor(phase),next=index+1;
+    const adjacent=next<end?pcm[next]:voice.loop?pcm[loopStart]:0;
+    let value=pcm[index]+(adjacent-pcm[index])*(phase-index);
+    if(voice.releaseFrames)value*=remaining--/voice.releaseFrames;
+    let advance=step;
+    if(sequence){
+     const entry=sequence.table[sequence.index];
+     value*=entry.level*gain;
+     let stepL=entry.left,stepR=entry.right;
+     const sinceStep=sequence.framesPerStep-sequence.remaining;
+     if(sinceStep<sequence.panSlewFrames){
+      const previous=sequence.table[sequence.previous];
+      const fraction=sinceStep/sequence.panSlewFrames;
+      stepL=previous.left+(stepL-previous.left)*fraction;
+      stepR=previous.right+(stepR-previous.right)*fraction;
+     }
+     left[i]+=value*stepL;
+     right[i]+=value*stepR;
+     advance=Math.min(16,Math.max(1/256,baseStep*entry.ratio));
+     if(--sequence.remaining===0){
+      sequence.previous=sequence.index;
+      sequence.index=(sequence.index+1)%sequence.table.length;
+      sequence.remaining=sequence.framesPerStep;
+     }
+    }else{
+     left[i]+=value*gainL;right[i]+=value*gainR;
+    }
+    phase+=advance;
+    if(voice.loop&&phase>=end)phase=loopStart+(phase-end)%(end-loopStart);
+   }
+   voice.phase=phase;voice.releaseLeft=remaining;
+   if(phase<end&&(!voice.releaseFrames||remaining>0))this.voices[active++]=voice;
+  }
+  this.voices.length=active;
+ }
+}
+
+function fieldDecodePcm(bytes,format){
+ const pcm=new Float32Array(bytes.length);
+ if(format==='log8'){
+  const amplitudes=Float32Array.from({length:256},(_,i)=>{
+   const signed=(i<<24)>>24;
+   return Math.sign(signed)*Math.expm1(Math.abs(signed)/127*Math.log(256))/255;
+  });
+  for(let i=0;i<bytes.length;i++)pcm[i]=amplitudes[bytes[i]];
+  return pcm;
+ }
+ for(let i=0;i<bytes.length;i++){
+  pcm[i]=((bytes[i]<<24)>>24)/128;
+ }
+ return pcm;
+}
+
+if(typeof module!=='undefined')module.exports={FieldPcmVoices,fieldDecodePcm};
+</script><script>'use strict';
+
+class FieldAudioMixerPanel {
+ constructor(doc,mixer,{key,profile,profileLabel,stereoReply}){
+  this.doc=doc;
+  this.mixer=mixer;
+  this.settings={music:100,effects:100,tone:profile};
+  this.options={key,profile,profileLabel,stereoReply};
+  if(stereoReply)this.settings.reply=true;
+  this.available=null;
+  try{
+   const saved=JSON.parse(doc.defaultView.localStorage.getItem(key));
+   if(saved){
+    for(const stem of ['music','effects']){
+     if(Number.isFinite(saved[stem]))this.settings[stem]=Math.max(0,Math.min(200,saved[stem]));
+    }
+    if(saved.tone==='flat')this.settings.tone='flat';
+    if(stereoReply&&typeof saved.reply==='boolean')this.settings.reply=saved.reply;
+   }
+  }catch{}
+  this.apply();
+  mixer.ready.then(available=>{
+   this.available=available;
+   if(this.status)this.status.hidden=available;
+  });
+ }
+
+ apply(save=false){
+  const {music,effects,tone}=this.settings;
+  this.mixer.setTrims(music/100,effects/100);
+  this.mixer.setMusicProfile(tone);
+  this.options.stereoReply?.(this.settings.reply);
+  if(save)try{this.doc.defaultView.localStorage.setItem(this.options.key,JSON.stringify(this.settings))}catch{}
+ }
+
+ get open(){return Boolean(this.dialog?.open)}
+
+ toggle(){
+  if(!this.dialog)this.build();
+  if(this.open){this.dialog.close();return;}
+  this.mixer.readPeaks();
+  this.dialog.showModal();
+  this.update();
+ }
+
+ build(){
+  const doc=this.doc,dialog=this.dialog=doc.createElement('dialog');
+  dialog.id='fs32-audio-panel';
+  dialog.setAttribute('aria-labelledby','fs32-audio-title');
+  dialog.innerHTML=`
+<style>
+#fs32-audio-panel{box-sizing:border-box;width:min(90vw,24rem);max-height:90vh;margin:auto;padding:1rem;border:1px solid #9b8e68;background:#1e261f;color:#f2dfb2;color-scheme:dark;font:14px monospace}
+#fs32-audio-panel::backdrop{background:#0b100b99}
+#fs32-audio-panel h2{font:600 18px Georgia;margin:0 0 .8rem}
+#fs32-audio-panel fieldset{margin:.65rem 0;padding:.45rem .65rem;border:1px solid #657261}
+#fs32-audio-panel label{display:grid;grid-template-columns:auto minmax(5rem,1fr) 3.7rem;align-items:center;gap:.5rem;margin:.2rem 0}
+#fs32-audio-panel label.tone{display:flex;justify-content:space-between;gap:.65rem}
+#fs32-audio-panel input{min-width:0;width:100%;accent-color:#c4ba83}
+#fs32-audio-panel output{font-variant-numeric:tabular-nums;text-align:right}
+#fs32-audio-panel meter{width:100%;height:.85em}
+#fs32-audio-panel footer{display:flex;justify-content:flex-end;margin-top:.8rem}
+#fs32-audio-panel button{width:auto;font:inherit;color:inherit;background:#354338;border:1px solid #9b8e68;padding:.35rem .65rem}
+#fs32-audio-panel p{margin:.5rem 0;color:#f0cea0}
+</style>
+<h2 id="fs32-audio-title">Audio mixer</h2>
+<label class="tone">Music tone <select></select></label>
+<p hidden data-unavailable>Peak meters require the FS32 audio processor.</p>
+<form method="dialog"><footer><button>Close</button></footer></form>`;
+  const tone=dialog.querySelector('select');
+  for(const [value,label] of [[this.options.profile,this.options.profileLabel],['flat','Flat']]){
+   const option=doc.createElement('option');option.value=value;option.textContent=label;tone.append(option);
+  }
+  tone.value=this.settings.tone;
+  tone.addEventListener('change',()=>{this.settings.tone=tone.value;this.apply(true)});
+  this.status=dialog.querySelector('[data-unavailable]');
+  if(this.options.stereoReply){
+   const label=doc.createElement('label'),check=doc.createElement('input');
+   label.className='tone';label.textContent='Stereo reply';
+   check.type='checkbox';check.checked=this.settings.reply;
+   check.addEventListener('change',()=>{this.settings.reply=check.checked;this.apply(true)});
+   label.append(check);dialog.insertBefore(label,this.status);
+  }
+  this.status.hidden=this.available!==false;
+  this.meters={};
+  this.displayPeaks={music:[0,0],effects:[0,0]};
+  for(const [stem,name] of [['music','Music'],['effects','Effects']]){
+   const group=doc.createElement('fieldset');
+   group.innerHTML='<legend>'+name+'</legend><label>Trim <input type="range" min="0" max="200" step="1"><output></output></label>'+
+    ['L','R'].map(channel=>'<label>'+channel+' <meter min="-60" max="0" low="-36" high="-3" optimum="-10" value="-60"></meter><output>−∞</output></label>').join('');
+   const trim=group.querySelector('input'),trimValue=group.querySelector('output');
+   trim.value=this.settings[stem];trimValue.value=trim.value+'%';
+   trim.addEventListener('input',()=>{
+    this.settings[stem]=trim.valueAsNumber;trimValue.value=trim.value+'%';this.apply(true);
+   });
+   this.meters[stem]=[...group.querySelectorAll('meter')];
+   dialog.insertBefore(group,this.status);
+  }
+  dialog.addEventListener('close',()=>{clearTimeout(this.timer);this.timer=null});
+  doc.body.append(dialog);
+ }
+
+ update(){
+  const peaks=this.mixer.readPeaks();
+  for(const stem of ['music','effects'])this.meters[stem].forEach((meter,index)=>{
+   const peak=this.displayPeaks[stem][index]=Math.max(peaks[stem][index],this.displayPeaks[stem][index]*.84);
+   const db=20*Math.log10(peak);
+   meter.value=peak>0?Math.max(-60,Math.min(0,db)):-60;
+   const label=peak>.001?db.toFixed(1)+' dB':'−∞';
+   if(meter.nextElementSibling.value!==label)meter.nextElementSibling.value=label;
+  });
+  if(this.open)this.timer=setTimeout(()=>this.update(),50);
+ }
+}
+</script><script>'use strict';
+
 // FC32 v1 images contain ISA code, the boot framebuffer strip and a stock SDK volume.
 function unpackFieldCart(bytes) {
  const data=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),text=new TextDecoder();
@@ -1797,6 +2925,39 @@ async function startFieldStation(){
  }
  doc.open();doc.write('<!doctype html>'+page.documentElement.outerHTML);doc.close();
  const hostStorage=(()=>{try{return win.localStorage}catch{return null}})();
+ // Near/far tap distance in 16 kHz ticks, feedback and wet in Q0.8.
+ const rooms={open:[1,1,0,0],room:[337,547,34,34],cave:[601,977,76,53],canyon:[1141,1847,47,42]};
+ function setRoom(left,right,feedback,wet){
+  const taps=(left&4095)|((right&4095)<<12),mix=((feedback&255)<<8)|(wet&255);
+  if(devices.read(0x150)!==taps)devices.write(0x150,taps);
+  if(devices.read(0x154)!==mix)devices.write(0x154,mix);
+ }
+ win.fieldAudioMixer=(context,master,profile)=>devices.audioMixer(context,master,profile);
+ win.fieldSpatialVoice=FieldSpatialVoice;
+ win.fieldAudioPanel=FieldAudioMixerPanel;
+ win.fieldMixBus=(context,master,profile)=>{
+  const gains=profile==='arcade'?[111,48,92]:profile==='field'?[84,57,73]:[64,64,64];
+  devices.write(0x158,gains[0]|(gains[1]<<8)|(gains[2]<<16));
+  return devices.mixBus(context,master);
+ };
+ win.fieldRoomProfile=name=>{
+  if(Object.hasOwn(rooms,name))setRoom(...rooms[name]);
+ };
+ win.fieldRoomBus=(context,master,...settings)=>{
+  if(settings.length===4)setRoom(...settings);
+  return devices.roomBus(context,master);
+ };
+ win.FieldPcmVoices=FieldPcmVoices;
+ win.fieldDecodePcm=fieldDecodePcm;
+ win.fieldPcmSource=FieldPcmVoices.toString()+'\n'+fieldDecodePcm.toString();
+ win.fieldLineScroll=table=>{
+  if (table!=null) {
+   if (table.length!==240) throw Error('Expected 240 scanline offsets');
+   devices.write(0x140,0);
+   for (let y=0;y<240;y++) devices.write(0x144,table[y]);
+  }
+  devices.write(0x13c,table==null?0:1);
+ };
  win.fieldTaleDebug=options.get('tales')==='1';
  if(indexed){
   frame.title=document.title=page.title;
@@ -1810,17 +2971,43 @@ async function startFieldStation(){
    }
    devices.write(0x12c,table?1:0);
   };
-  win.fieldIndexedFrame=(indices,rgb)=>devices.indexedFrame(indices,rgb);
+  win.fieldLoupe=(enabled,x=160,y=120)=>{
+   devices.write(0x14c,((y&255)<<16)|(x&511));
+   devices.write(0x148,enabled?1:0);
+  };
+  win.fieldIndexedShadeEntry=(index,value)=>devices.shadeEntry(index,value);
+  win.fieldIndexedShadeSpan=(to,length,acceptMask)=>devices.shadeSpan(to,length,acceptMask);
+  win.fieldIndexedTagSpan=(to,length,tag)=>devices.tagSpan(to,length,tag);
+  win.fieldIndexedTaggedSpan=(op,from,to,length,ink,acceptMask)=>devices.taggedSpan(op,from,to,length,ink,acceptMask);
+  win.fieldIndexedSpan=(op,from,to,length,ink=0)=>devices.span(op,from,to,length,ink);
+  win.fieldIndexedFrame=(indices,rgb,output,doubleLines=false)=>{
+   if(output && output!==devices.nativeFrame){
+    if(output.ownerDocument!==doc || output.width!==320 || output.height!==240)
+     throw Error('Expected a 320x240 cartridge canvas');
+    const context=output.getContext('2d',{alpha:false});
+    if(!context)throw Error('Cartridge canvas requires a 2D context');
+    devices.nativeFrame=output;
+    devices.nativeContext=context;
+   }
+   devices.write(0x138,doubleLines && options.get('scanout')!=='raw' ? 1 : 0);
+   return devices.indexedFrame(indices,rgb);
+  };
  }
  const save=new FieldSave(hostStorage,indexed?'field-station-iwad-v1':undefined);
  Object.defineProperty(win,'localStorage',{configurable:true,value:save});
  const queue=[],callbacks=new Map();let callbackId=0,portAddress=0,nextBlank=0,now=0,running=true;
  const keyNames=['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','w','s','a','d','e',' ','f','Escape','Enter','Shift','q','r','m','c','F8','z','x'];
- if(indexed)for(const k of ['F2','F3','Control','Tab','Backspace','-','=',...'0123456789abcdefghijklmnopqrstuvwxyz'])if(!keyNames.includes(k))keyNames.push(k);
+ if(indexed)for(const k of ['F2','F3','F9','Home','Control','Tab','Backspace','-','=',...'0123456789abcdefghijklmnopqrstuvwxyz'])if(!keyNames.includes(k))keyNames.push(k);
  const keyboard=new window.FieldKeyboard();
  let dispatched=false;
  function capture(event){
   if(dispatched||indexed&&(event.metaKey||event.altKey))return;
+  if(event.key==='F4'&&!event.altKey&&!event.metaKey&&win.fieldToggleAudioPanel){
+   event.preventDefault();event.stopImmediatePropagation();
+   if(event.type==='keydown'&&!event.repeat)win.fieldToggleAudioPanel();
+   return;
+  }
+  if(win.document.querySelector('#fs32-audio-panel[open]'))return;
   if(!indexed&&event.target?.closest?.('#field-console,#field-date-dialog'))return;
   if(indexed&&event.isTrusted&&event.type==='keydown')win.fieldUnlockAudio?.();
   const key=keyboard.edge(event,event.type==='keydown'),code=keyNames.indexOf(key);
@@ -1854,44 +3041,66 @@ async function startFieldStation(){
   accelerate:(old,goal,dt)=>kernel(FieldKernels.accelerate,old,goal,dt),
   random:seed=>kernel(FieldKernels.random,seed)
  };
- const raster=new FieldRaster(320,240);
+ const raster=new FieldRaster(320,240,devices.surfaceTags);
  const relief=new FieldReliefPlane(cpu.ram);
  const reliefEnabled=options.get('relief')!=='off';
  const tideComb=options.get('comb')!=='off';
  if(software&&!indexed){
-  const reliefBase=0x1e0000;
-  win.fieldSurveyMap=reliefEnabled?(x,z,pitch,fill)=>{
-   fill(cpu.ram.subarray(reliefBase,reliefBase+131072));
-   for(const [port,value] of [[0x260,reliefBase],[0x268,x],[0x26c,z],[0x270,pitch]])
+  devices.write(0x138,options.get('scanout')==='raw'?0:1);
+  function uploadRelief(x,z,pitch,fill,highColor){
+   const length=(highColor?3:2)*65536,base=cpu.ram.length-length;
+   fill(cpu.ram.subarray(base));
+   for(const [port,value] of [[0x260,base],[0x268,x],[0x26c,z],[0x270,pitch|(highColor?0x100:0)]])
     cpu.bus.write(0xffff0000+port,value);
-  }:null;
+  }
+  if(reliefEnabled){
+   win.fieldSurveyMap=(x,z,pitch,fill)=>uploadRelief(x,z,pitch,fill,false);
+   win.fieldSurveyMap555=(x,z,pitch,fill)=>uploadRelief(x,z,pitch,fill,true);
+  }
   const output=doc.createElement('canvas'),ctx=output.getContext('2d',{alpha:false});
   const crt=doc.createElement('style');
   crt.textContent='@media(min-height:480px){#screen::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:20;background:linear-gradient(to top,rgba(12,9,8,.12),transparent 45%) 0 0/100% calc(100% / 240) repeat-y}}';
   doc.head.appendChild(crt);
+  raster.write(0x20c,options.get('perspective')==='off'?0:1);
   const video=new FieldVideo(raster),overlays=new FieldOverlays(raster);
-  let frozenPixels=null,frozenScene=null,washLevel=-1;
+  const shadeEnabled=options.get('shade')!=='off';
+  const reducedShutter=win.matchMedia('(prefers-reduced-motion: reduce)');
+  let frozenBank=null,frozenScene=null,washLevel=-1,shutterTime=0;
   win.fieldSurface={
    domElement:output,setSize(){},
+   shadeEntry:(index,rgb555)=>devices.shadeEntry(index,rgb555,true),
    picture(scene,camera,engine,ink,state){
     devices.write(0x100,1-devices.frontBank);
     raster.pixels=devices.banks[devices.drawBank];
     const frozen=state.overlay==='pause'||state.overlay==='chart';
-    if(frozen&&frozenPixels&&scene===frozenScene)raster.pixels.set(frozenPixels);
-    else{
+    if(!frozen || frozenBank===null || scene!==frozenScene){
      const mode=reliefEnabled&&state.relief||0;
      cpu.bus.write(0xffff0264,mode);
-     cpu.bus.write(0xffff0274,mode===2?43:77);
+     cpu.bus.write(0xffff0274,mode===2?43:112);
      // A single high-water scar on the ferry banks. Leave uplands alone.
      cpu.bus.write(0xffff0280,mode===2&&tideComb?(30<<8)|255:0);
      if(mode===2&&tideComb){
       cpu.bus.write(0xffff0284,0x21ae);
       cpu.bus.write(0xffff0288,0x7f76);
      }
-     const result=video.draw(scene,camera,engine,{...state,relief:mode?relief:null,background:()=>overlays.background(scene,camera,engine,state)});
+     const groundMist=options.get('mist')!=='off'&&state.groundMist;
+     const result=video.draw(scene,camera,engine,{...state,groundMist,relief:mode?relief:null,background:()=>overlays.background(scene,camera,engine,state)});
+     result.surfacePixels=state.surfacePass?.((y,x,count,ink,mask,op=0)=>devices.taggedSpan(op,0,
+      (devices.drawBank<<24)|(y<<16)|(x&65535),count,ink,mask,true),
+      (y,x,count,mask)=>!shadeEnabled?0:devices.shadeSpan(
+       (devices.drawBank<<24)|(y<<16)|(x&65535),count,mask,true))||0;
+     result.mistSpanPixels=groundMist&&scene.fog?.color?overlays.groundMist(camera,scene.fog.color,groundMist.volumes,devices):0;
      stats.lastPicture=result;
      result.combCrossings=mode?relief.crossings:0;
-     frozenPixels=frozen?raster.pixels.slice():null;frozenScene=scene;
+     frozenBank=frozen?devices.drawBank:null;frozenScene=scene;
+     shutterTime=now;
+    }
+    if(frozen){
+     // Keep the unfiltered chart background in one physical color bank.
+     devices.write(0x100,1-frozenBank);
+     raster.pixels=devices.banks[devices.drawBank];
+     for(let y=0;y<240;y++)devices.span(2,(frozenBank<<24)|(y<<16),
+      (devices.drawBank<<24)|(y<<16),320,0,true);
     }
     const span=Math.min(1,state.frameHeight*4/(state.frameWidth*3));
     const title=state.overlay==='title';
@@ -1907,7 +3116,20 @@ async function startFieldStation(){
       devices.write(0x134,overlays.washColor(i,level));
      }
     }
-    if(frozen)overlays.hud(null,{...state,inkSpan:span,inPause:true,titleMatte:false});
+    if(frozen){
+     overlays.hud(null,{...state,inkSpan:span,inPause:true,titleMatte:false});
+     // A slanted dark slide travels across the photographic field when opening
+     // the survey chart. Copy original color from the protected bank to its right.
+     const travel=(now-shutterTime)/180;
+     if(state.overlay==='chart' && travel<1 && !reducedShutter.matches){
+      for(let y=0;y<240;y++){
+       const left=Math.max(0,Math.min(320,Math.floor(352*travel)-32+(y>>3)));
+       if(left<320)devices.span(2,(frozenBank<<24)|(y<<16)|left,
+        (devices.drawBank<<24)|(y<<16)|left,320-left,0,true);
+      }
+     }
+    }
+    devices.write(0x148,state.surveyLoupe?1:0);
     devices.flip();
     // Present the 240-line framebuffer and the separate lettering plane at
     // twice the native size so that fine glyphs aren't resampled into RGB555.
@@ -1927,6 +3149,15 @@ async function startFieldStation(){
   };
  }
  win.fieldMachineReset=()=>location.reload();
+ if(indexed){
+  win.fieldShowDiscMenu=options.has('disc-menu');
+  win.fieldQuitToLauncher=()=>{
+   if(win.fieldShowDiscMenu||manualMount){location.reload();return}
+   const url=new URL(location.href);
+   url.searchParams.set('disc-menu','1');
+   location.replace(url.href);
+  };
+ }
  function appendScript(source,path){
   const node=doc.createElement('script');
   node.textContent=source+'\n//# sourceURL=fc32/'+path;doc.head.appendChild(node);
@@ -1961,7 +3192,7 @@ async function startFieldStation(){
    if(offset===0x28||offset===0x2c||offset===0x30)return save.read(offset);
    if(offset===0x10)return queue.length;
    if(offset===0x14)return queue.shift()||0;
-   if(offset>=0x200&&offset<0x250)return raster.read(offset);
+   if((offset>=0x200&&offset<0x250)||(offset>=0x290&&offset<0x2b0))return raster.read(offset);
    if(offset>=0x260&&offset<0x290&&!(offset&3))return relief.read(offset);
    return devices.read(offset);
   },
@@ -1971,6 +3202,7 @@ async function startFieldStation(){
    else if(offset===0x20)portAddress=value;
    else if(offset===0x24){devices.writeVRAM(portAddress,value);portAddress+=4}
    else if(offset>=0x200&&offset<0x250){raster.pixels=devices.banks[devices.drawBank];raster.write(offset,value)}
+   else if(offset>=0x290&&offset<0x2b0)raster.write(offset,value);
    else if(offset>=0x260&&offset<0x28c&&!(offset&3))relief.write(offset,value);
    else devices.write(offset,value);
   },
