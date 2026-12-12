@@ -4,6 +4,18 @@
 
 ![Field Station 32 BIOS boot screen in 4:3, showing IPL Monitor 1.04 and its memory and video readouts](screenshots/bios-boot.png)
 
+<table>
+<tr>
+<td align="center"><a href="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/theseus.png"><img src="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/theseus.png" width="240" alt="The surveyor at the aqueduct"></a><br><strong>Theseus Field Copy</strong></td>
+<td align="center"><a href="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/freedoom-runoff.png"><img src="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/freedoom-runoff.png" width="240" alt="Blood spatter and runoff on the walls and floor"></a><br><strong>Doom running Freedoom</strong></td>
+<td align="center"><a href="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/another-world-motion-study.png"><img src="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/another-world-motion-study.png" width="240" alt="Polygon sail and masts"></a><br><strong>Another World motion study</strong></td>
+</tr>
+<tr>
+<td align="center"><a href="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/bad-apple.png"><img src="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/bad-apple.png" width="240" alt="Monochrome silhouette on the guest player"></a><br><strong>Bad Apple</strong></td>
+<td align="center"><a href="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/unix-v6.png"><img src="https://raw.githubusercontent.com/ImperishableNEET/field-station-32/8b667b1ed795688089f62ce7b6e7f3e40405f34a/gallery/unix-v6.png" width="240" alt="The fsfetch command drawing the dev kit"></a><br><strong>Research Unix V6</strong></td>
+</tr>
+</table>
+
 Field Station 32 is the development kit for a fictional mid-1990s video game console that would have been sold as the **N32**. The N stands for nothing in particular. This repository contains the FS32 emulator and cartridge SDK. The emulator implements the monitor ROM, CPU, video registers, software rasterizer, relief plane, indexed display and battery-backed cartridge storage. The current SDK also offers grouped scenery rejection, surface tags and masked page restores, a perspective span stepper, a scanline loupe, and an indexed shade table. Its audio path supports sampled voices, voice modulation tables, stereo room returns and directional early reflections.
 
 In the N32's fictional history, the Torment Nexus tool disks identify the studio as the second-party developer of the planned flagship, *Theseus*. After the N32 was cancelled, the studio kept its early Field Station 32 kits. In 1995 it used EVERYBIT on its in-house Unix and DOS tool disks to write launch cartridges for the Absolute 64, an eight-byte tabletop arcade machine that shipped for the 1996 holidays. [Absolute 64](https://github.com/ImperishableNEET/absolute-64)
