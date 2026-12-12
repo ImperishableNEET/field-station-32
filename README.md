@@ -17,6 +17,47 @@ Open the emulator and choose a local `.fc32` cartridge. The projects below provi
 - [Quake](https://github.com/ImperishableNEET/fs32-quake) · [Offline player](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake.html) · [Windows shareware launcher](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake-Shareware-Windows.zip)
 - [OpenTTD](https://github.com/ImperishableNEET/fs32-openttd) · [Setup](https://github.com/ImperishableNEET/fs32-openttd#readme) · [Integration download](https://github.com/ImperishableNEET/fs32-openttd/releases/latest/download/FS32-OpenTTD-integration.zip)
 
-Build the offline emulator with `python -B machine/build_portable.py Field-Station-32.html --launcher`. To run from source, serve this folder over HTTP and open `emulator.html`. Cartridge developers can start with the [machine reference](machine/MACHINE.md) and [contour register notes](machine/CONTOUR.md).
+## What runs where
+
+The **guest CPU** executes four-byte FS32 instructions from cartridge ROM. The **host** is the browser running the emulator and cartridge SDK. FS32 display and audio devices can be driven by either guest firmware or host code, so a `.fc32` file may contain both.
+
+| Project | Guest CPU | Host and FS32 devices |
+| --- | --- | --- |
+| Theseus Field Copy | Cartridge firmware and movement and random-number kernels | Game logic runs through the browser SDK. FS32 supplies the software graphics and audio devices. |
+| Doom | Cartridge firmware starts the SDK | The Doom engine runs in host WebAssembly and drives FS32 indexed scanout. |
+| Quake | — | WinQuake runs in host WebAssembly and streams its indexed framebuffer and palette to the FS32 display. |
+| Another World | Cartridge firmware starts the SDK | The host interprets the game bytecode and drives FS32 spans, palettes, and page copies. |
+| Research Unix V6 | A PDP-11 interpreter executes original Unix machine code, including the kernel and shell | The browser handles terminal input and output and transports RK05 disk words. |
+| Bad Apple, 1-bit | Firmware decodes changed-span packets and writes the span registers | The browser transfers packets to RAM and supplies the audio clock. FS32 scanout presents the picture. |
+| Grand Prismatic Spring | Cartridge firmware starts the SDK | The browser decompresses indexed frames into the FS32 scanout. |
+| OpenTTD | — | The host web build runs the simulation and draws the UI. The FS32 viewport effect reduces the map to RGB555 at 320 × 240. |
+
+## Guest instruction budget
+
+The official limit is **100,000 instructions per 60 Hz vertical blank**, or up to six million guest instruction dispatches per second. These are dispatch counts. Host-side SDK work, audio mixing, and device emulation take separate time. [Machine reference](machine/MACHINE.md)
+
+The full 30 fps Bad Apple guest benchmark decoded **6,573 animation frames plus the credit frame**. It peaked at **31,465 instructions in one blank**, about 31.5% of the limit, and averaged **6,428 instructions per picture**. The test steps each packet through the actual FS32 CPU emulator and compares all resulting pixels with a reference. [Guest benchmark source](https://github.com/ImperishableNEET/fs32-bad-apple/blob/main/test_guest.cjs)
+
+## Your first cartridge
+
+Build the public 1-bit calibration pattern from an empty working directory. It generates its own frames. You need Git, Python 3 with NumPy and Pillow, and a desktop browser. The relative clone paths are the layout the encoder expects.
+
+```sh
+git clone https://github.com/ImperishableNEET/field-station-32.git public-build/field-station-32
+git clone https://github.com/ImperishableNEET/fs32-bad-apple.git
+python -m pip install numpy Pillow
+python -B public-build/field-station-32/machine/build_portable.py Field-Station-32.html --launcher
+python -B fs32-bad-apple/build.py --guest --calibration --out Calibration
+```
+
+Open **Field-Station-32.html**, select **Calibration.fc32**, and click **Play**. A white target moves across the display. **Calibration.html** is the same cartridge mounted in a self-contained player.
+
+If you have Node.js, run the guest check from the same directory.
+
+```sh
+node fs32-bad-apple/test_guest.cjs Calibration.fc32
+```
+
+To run from source, serve this folder over HTTP and open `emulator.html`. Cartridge developers can start with the [machine reference](machine/MACHINE.md) and [contour register notes](machine/CONTOUR.md).
 
 The original Field Station 32 emulator, monitor, and cartridge tools are distributed under the [MIT License](LICENSE). The bundled interpreter and parser retain their [upstream licenses](machine/vendor/). Theseus Field Copy is a separate project with [its own terms](https://github.com/ImperishableNEET/theseus-field-copy#credits-and-licensing).
