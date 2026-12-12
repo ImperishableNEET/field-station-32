@@ -480,3 +480,15 @@ The cartridge issues an in-place horizontal span with the same destination tag m
 | 0x190 | W | Shade the location staged at 0x174. Length in bits 0–8, direct mode in bit 15, tag acceptance bits in 16–19. Read the accepted pixel count at 0x17c. |
 
 Indexed cartridges call `fieldIndexedShadeEntry(index,value)` and `fieldIndexedShadeSpan(to,length,acceptMask)`. The Theseus cartridge supplies three component curves and shades short spans on the wet-bed tag. Mortar, water and the face of each block retain different incoming shades. Append `?shade=off` to compare the millrace without the lighting pass. Cartridge code uses the same span and lookup device as the guest registers. The emulator does not enforce a per-frame memory bandwidth limit.
+
+## WebAssembly software geometry
+
+Standard mesh transforms, RGB555 rasterization and shore sampling can use WebAssembly. Custom materials and unsupported inputs use the JavaScript device on the same buffers. The full JavaScript path remains available if WebAssembly cannot initialize.
+
+The portable builder includes the checked-in geometry module. To rebuild it after changing its C source, run this from the release directory with a WebAssembly-targeting Clang and LLD (or substitute `zig cc` for `clang`).
+
+```sh
+clang -target wasm32-freestanding -O3 -ffp-contract=off -fno-math-errno -nostdlib -Wl,--no-entry,--strip-all,--export=plane,--export=draw,--export=rasterCount,--export=shore,--export=shoreTable,--export=__heap_base,--initial-memory=33554432 machine/geometry-unit.c -o machine/geometry-unit.wasm
+node machine/test-geometry-unit.cjs
+```
+
