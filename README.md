@@ -6,6 +6,8 @@
 
 Field Station 32 is the development kit for a fictional mid-1990s video game console that would have been sold as the **N32**. The N stands for nothing in particular. This repository contains the FS32 emulator and cartridge SDK. The emulator implements the monitor ROM, CPU, video registers, software rasterizer, relief plane, indexed display and battery-backed cartridge storage. The current SDK also offers grouped scenery rejection, surface tags and masked page restores, a perspective span stepper, a scanline loupe, and an indexed shade table. Its audio path supports sampled voices, voice modulation tables, stereo room returns and directional early reflections.
 
+In the N32's fictional history, the Torment Nexus tool disks identify the studio as the second-party developer of the planned flagship, *Theseus*. After the N32 was cancelled, the studio kept its early Field Station 32 kits. In 1995 it used EVERYBIT on its in-house Unix and DOS tool disks to write launch cartridges for the Absolute 64, an eight-byte tabletop arcade machine that shipped for the 1996 holidays. [Absolute 64](https://github.com/ImperishableNEET/absolute-64)
+
 Open the emulator and choose a local `.fc32` cartridge. The projects below provide their launchers, downloads, or setup instructions.
 
 - [Theseus Field Copy](https://github.com/ImperishableNEET/theseus-field-copy) · [Play online](https://imperishableneet.github.io/theseus-field-copy/) · [Cartridge](https://github.com/ImperishableNEET/theseus-field-copy/releases/latest/download/theseus.fc32)
