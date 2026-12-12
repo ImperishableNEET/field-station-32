@@ -4,7 +4,7 @@
 
 ![Field Station 32 BIOS boot screen in 4:3, showing IPL Monitor 1.04 and its memory and video readouts](screenshots/bios-boot.png)
 
-Field Station 32 is a software emulator and cartridge SDK for a fictional dev kit. It implements the monitor ROM, CPU, video registers, software rasterizer, relief plane, indexed display and battery-backed cartridge storage. The current SDK also offers grouped scenery rejection, surface tags and masked page restores, a perspective span stepper, a scanline loupe, and an indexed shade table. Its audio path supports sampled voices, voice modulation tables, stereo room returns and directional early reflections.
+Field Station 32 is the development kit for a fictional mid-1990s video game console that would have been sold as the **N32**. The N stands for nothing in particular. This repository contains the FS32 emulator and cartridge SDK. The emulator implements the monitor ROM, CPU, video registers, software rasterizer, relief plane, indexed display and battery-backed cartridge storage. The current SDK also offers grouped scenery rejection, surface tags and masked page restores, a perspective span stepper, a scanline loupe, and an indexed shade table. Its audio path supports sampled voices, voice modulation tables, stereo room returns and directional early reflections.
 
 Open the emulator and choose a local `.fc32` cartridge. The projects below provide their launchers, downloads, or setup instructions.
 
