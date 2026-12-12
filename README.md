@@ -10,11 +10,11 @@ Open the emulator and choose a local `.fc32` cartridge. The projects below provi
 
 - [Theseus Field Copy](https://imperishableneet.github.io/theseus-field-copy/) · [Cartridge](https://github.com/ImperishableNEET/theseus-field-copy/releases/latest/download/theseus.fc32)
 - [FS32 Doom](https://imperishableneet.github.io/fs32-doom/) · [Cartridge](https://github.com/ImperishableNEET/fs32-doom/releases/latest/download/iwad.fc32)
-- [Quake](https://github.com/ImperishableNEET/fs32-quake)
-- [Another World](https://github.com/ImperishableNEET/fs32-another-world)
-- [OpenTTD](https://github.com/ImperishableNEET/fs32-openttd)
-- [Research Unix V6](https://github.com/ImperishableNEET/fs32-unix)
-- [Bad Apple / Video Player](https://github.com/ImperishableNEET/fs32-bad-apple)
+- [Quake](https://github.com/ImperishableNEET/fs32-quake) · [Browser launcher](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake.html)
+- [Another World](https://github.com/ImperishableNEET/fs32-another-world) · [Motion study cartridge](https://github.com/ImperishableNEET/fs32-another-world/releases/latest/download/motion-study.fc32)
+- [OpenTTD](https://github.com/ImperishableNEET/fs32-openttd) · [Integration download](https://github.com/ImperishableNEET/fs32-openttd/releases/latest/download/FS32-OpenTTD-integration.zip)
+- [Research Unix V6](https://github.com/ImperishableNEET/fs32-unix) · [Cartridge](https://github.com/ImperishableNEET/fs32-unix/releases/latest/download/FS32-Unix-V6.fc32)
+- [Bad Apple / Video Player](https://github.com/ImperishableNEET/fs32-bad-apple) · [Guest calibration cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Calibration.fc32) · [Color showcase cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Grand-Prismatic-Spring.fc32)
 
 Build the offline emulator with `python -B machine/build_portable.py Field-Station-32.html --launcher`. To run from source, serve this folder over HTTP and open `emulator.html`. Cartridge developers can start with the [machine reference](machine/MACHINE.md) and [contour register notes](machine/CONTOUR.md).
 
