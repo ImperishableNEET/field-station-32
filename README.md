@@ -28,7 +28,7 @@ Open the emulator and choose a local `.fc32` cartridge. The projects below provi
 - [Another World](https://github.com/ImperishableNEET/fs32-another-world) · [Motion study cartridge](https://github.com/ImperishableNEET/fs32-another-world/releases/latest/download/motion-study.fc32)
 - [Research Unix V6](https://github.com/ImperishableNEET/fs32-unix) · [Play online](https://imperishableneet.github.io/field-station-32/unix-v6/) · [Offline player](https://github.com/ImperishableNEET/fs32-unix/releases/latest/download/FS32-Unix-V6.html) · [Cartridge](https://github.com/ImperishableNEET/fs32-unix/releases/latest/download/FS32-Unix-V6.fc32)
 - [FS32 FreeDOS](https://github.com/ImperishableNEET/fs32-dos) · [Offline player](https://github.com/ImperishableNEET/fs32-dos/releases/latest/download/FS32-FreeDOS.html) · [Cartridge](https://github.com/ImperishableNEET/fs32-dos/releases/latest/download/FS32-FreeDOS.fc32)
-- [Bad Apple / Video Player](https://github.com/ImperishableNEET/fs32-bad-apple) · [1-bit calibration cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Calibration.fc32) · [More modes](https://github.com/ImperishableNEET/fs32-bad-apple#calibration-downloads)
+- [Bad Apple!! / Video Player](https://github.com/ImperishableNEET/fs32-bad-apple) · [1-bit calibration cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Calibration.fc32) · [More modes](https://github.com/ImperishableNEET/fs32-bad-apple#calibration-downloads)
 - [Grand Prismatic Spring](https://github.com/ImperishableNEET/fs32-bad-apple#color-showcase--grand-prismatic-spring) · [Play online](https://imperishableneet.github.io/field-station-32/color-showcase/) · [Offline player](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Grand-Prismatic-Spring.html) · [Cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Grand-Prismatic-Spring.fc32)
 - [Quake](https://github.com/ImperishableNEET/fs32-quake) · [Offline player](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake.html) · [Windows shareware launcher](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake-Shareware-Windows.zip)
 - [OpenTTD](https://github.com/ImperishableNEET/fs32-openttd) · [Setup](https://github.com/ImperishableNEET/fs32-openttd#readme) · [Integration download](https://github.com/ImperishableNEET/fs32-openttd/releases/latest/download/FS32-OpenTTD-integration.zip)
@@ -45,7 +45,7 @@ The **guest CPU** executes four-byte FS32 instructions from cartridge ROM. The *
 | Another World | Cartridge firmware starts the SDK | The host interprets the game bytecode and drives FS32 spans, palettes, and page copies. |
 | Research Unix V6 | A PDP-11 interpreter executes original Unix machine code, including the kernel and shell | The browser handles terminal input and output and transports RK05 disk words. |
 | FS32 FreeDOS | An 8086 interpreter runs FreeDOS, FreeCOM, and the bundled EVERYBIT emulator on the FieldCPU. | The browser handles keyboard input, text display, the real-time clock, and FAT12 floppy transfers. |
-| Bad Apple, 1-bit | Firmware decodes changed-span packets and writes the span registers | The browser transfers packets to RAM and supplies the audio clock. FS32 scanout presents the picture. |
+| Bad Apple!!, 1-bit | Firmware decodes changed-span packets and writes the span registers | The browser transfers packets to RAM and supplies the audio clock. FS32 scanout presents the picture. |
 | Grand Prismatic Spring | Cartridge firmware starts the SDK | The browser decompresses indexed frames into the FS32 scanout. |
 | OpenTTD | — | The host web build runs the simulation and draws the UI. The FS32 viewport effect reduces the map to RGB555 at 320 × 240. |
 
@@ -53,7 +53,7 @@ The **guest CPU** executes four-byte FS32 instructions from cartridge ROM. The *
 
 The official limit is **100,000 instructions per 60 Hz vertical blank**, or up to six million guest instruction dispatches per second. These are dispatch counts. Host-side SDK work, audio mixing, and device emulation take separate time. [Machine reference](machine/MACHINE.md)
 
-The full 30 fps Bad Apple guest benchmark decoded **6,573 animation frames plus the credit frame**. It peaked at **31,465 instructions in one blank**, about 31.5% of the limit, and averaged **6,428 instructions per picture**. The test steps each packet through the actual FS32 CPU emulator and compares all resulting pixels with a reference. [Guest benchmark source](https://github.com/ImperishableNEET/fs32-bad-apple/blob/main/test_guest.cjs)
+The full 30 fps Bad Apple!! guest benchmark decoded **6,573 animation frames plus the credit frame**. It peaked at **31,465 instructions in one blank**, about 31.5% of the limit, and averaged **6,428 instructions per picture**. The test steps each packet through the actual FS32 CPU emulator and compares all resulting pixels with a reference. [Guest benchmark source](https://github.com/ImperishableNEET/fs32-bad-apple/blob/main/test_guest.cjs)
 
 ## Your first cartridge
 
