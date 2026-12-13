@@ -7,7 +7,7 @@
  const trace = document.getElementById('debug');
  const input = mount.querySelector('input');
  let machine, video, monitor, audioContext, audioTime = 0, request = 0, saveKey, savedText;
- let previousStamp, timeDebt = 0;
+ let previousStamp, timeDebt = 0, theseus;
 
  function problem(message) {
    fault.hidden = false;
@@ -71,6 +71,20 @@
    let key, battery, snapshot;
    if (cart) {
      const header = validateN32Cartridge(cart);
+     if (header.flags & 1) {
+       const approval=await verifyTheseusN32Cartridge(cart, N32_APPROVED_THESEUS);
+       cancelAnimationFrame(request);
+       video?.dispose();
+       theseus?.dispose();
+       fault.hidden=trace.hidden=mount.hidden=true;
+       saveKey=undefined;
+       theseus=await openTheseusStation(cart,monitor,canvas,approval,d=>{
+         problem('Theseus halted\n'+JSON.stringify(d,null,2));
+         fault.style.zIndex='2';
+       });
+       machine=window.fieldStation=theseus.machine;
+       return;
+     }
      if (header.batteryBytes) {
        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', cart));
        key = 'n32-battery-' + Array.from(digest, n => n.toString(16).padStart(2,'0')).join('');
@@ -83,6 +97,7 @@
    }
    cancelAnimationFrame(request);
    video?.dispose();
+   theseus?.dispose(); theseus=null;
    video = new N32Video(canvas);
    const audio = new N32Audio(sound, video);
    const devices = {
@@ -140,6 +155,12 @@
      if (!response.ok) throw Error('Unable to load the N32 boot monitor');
      monitor = new Uint8Array(await response.arrayBuffer());
    }
-   await boot(inlineImage('bundled-cartridge'));
+   let cart=inlineImage('bundled-cartridge');
+   if (!cart && document.querySelector('meta[name="theseus-native"]')) {
+     const response=await fetch('theseus.n32');
+     if (!response.ok) throw Error('Unable to load theseus.n32');
+     cart=new Uint8Array(await response.arrayBuffer());
+   }
+   await boot(cart);
  })().catch(error => problem(error.message));
 })();
