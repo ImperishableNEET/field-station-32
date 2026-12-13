@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { FieldCPU } = require('./cpu.js');
+const { exerciseDevice } = require('./test-support/mips-device.cjs');
 const { FieldRaster } = require('./raster.js');
 
 const r = new FieldRaster(8, 8);
@@ -68,19 +68,16 @@ assert.equal(covered.filter(i=>r.pixels[i]===0x03e0&&r.depth[i]===.5).length,8);
 r.clear(0);
 
 // Build actual guest code to push a triangle to the graphics ports (rather than invoking the host API).
-const code=[];
-const emit=(op,a=0,b=0,c=0)=>code.push(op,a,b,c);
-const ldi=(reg,v)=>emit(1,reg,v&255,v>>>8);
-ldi(10,0xffff);ldi(11,16);emit(7,10,10,11);ldi(9,0x200);emit(2,9,9,10);
-const store=(off,val)=>{
- ldi(1,val&0xffff);ldi(2,val>>>16);emit(7,2,2,11);emit(5,1,1,2);emit(10,1,9,off);
-};
-for(const [i,[x,y]] of [[1,1],[5,1],[1,5]].entries()){
- const off=0x20+i*16;store(off,((y*16)<<16)|(x*16));store(off+4,2<<16);store(off+8,0x7c00);
-}
-store(4,0x1ff);emit(0);
 const vram = new Uint16Array(64);r.pixels=vram;
-const cpu=new FieldCPU(Uint8Array.from(code),{write:(addr,value)=>r.write(addr-0xffff0000,value)});
-assert.equal(cpu.run(200),'halt');assert.equal(r.read(0x208),1);
+exerciseDevice(r, bus => {
+ for (const [i,[x,y]] of [[1,1],[5,1],[1,5]].entries()) {
+  const offset=0x220+i*16;
+  bus.write(offset, ((y*16)<<16)|(x*16));
+  bus.write(offset+4, 2<<16);
+  bus.write(offset+8, 0x7c00);
+ }
+ bus.write(0x204,0x1ff);
+});
+assert.equal(r.read(0x208),1);
 assert.equal(vram[9],0x7c00);assert.equal(vram[10],0x7c00);assert.equal(vram[63],0);assert.equal(r.read(0x224),2<<16);
 console.log('FieldRaster: winding, seam ownership, reciprocal depth, blending, clipping, affine UV/color, cutouts, texture fog, wrap and guest CPU triangle-to-VRAM passed');
