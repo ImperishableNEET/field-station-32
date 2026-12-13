@@ -33,6 +33,7 @@ Open the emulator and choose a local `.fc32` cartridge. The projects below provi
 - [Bad Apple!! / Video Player](https://github.com/ImperishableNEET/fs32-bad-apple) · [1-bit calibration cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Calibration.fc32) · [More modes](https://github.com/ImperishableNEET/fs32-bad-apple#calibration-downloads)
 - [Grand Prismatic Spring](https://github.com/ImperishableNEET/fs32-bad-apple#color-showcase--grand-prismatic-spring) · [Play online](https://imperishableneet.github.io/field-station-32/color-showcase/) · [Offline player](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Grand-Prismatic-Spring.html) · [Cartridge](https://github.com/ImperishableNEET/fs32-bad-apple/releases/latest/download/FS32-Grand-Prismatic-Spring.fc32)
 - [Quake](https://github.com/ImperishableNEET/fs32-quake) · [Offline player](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake.html) · [Windows shareware launcher](https://github.com/ImperishableNEET/fs32-quake/releases/latest/download/FS32-Quake-Shareware-Windows.zip)
+- [Descent](https://github.com/ImperishableNEET/fs32-descent) · [Setup](https://github.com/ImperishableNEET/fs32-descent#setup) · [Source download](https://github.com/ImperishableNEET/fs32-descent/releases/latest/download/FS32-Descent-source.zip)
 - [OpenTTD](https://github.com/ImperishableNEET/fs32-openttd) · [Setup](https://github.com/ImperishableNEET/fs32-openttd#readme) · [Integration download](https://github.com/ImperishableNEET/fs32-openttd/releases/latest/download/FS32-OpenTTD-integration.zip)
 
 ## What runs where
@@ -44,6 +45,7 @@ The **guest CPU** executes four-byte FS32 instructions from cartridge ROM. The *
 | Theseus Field Copy | Cartridge firmware and movement and random-number kernels | Game logic runs through the browser SDK. FS32 supplies the software graphics and audio devices. |
 | Doom | Cartridge firmware starts the SDK | The Doom engine runs in host WebAssembly and drives FS32 indexed scanout. |
 | Quake | — | WinQuake runs in host WebAssembly and streams its indexed framebuffer and palette to the FS32 display. |
+| Descent | — | d1wasm runs in host WebAssembly and feeds Descent's VGA indices and palette into the FS32 display. The browser supplies audio. |
 | Another World | Cartridge firmware starts the SDK | The host interprets the game bytecode and drives FS32 spans, palettes, and page copies. |
 | Research Unix V6 | A PDP-11 interpreter executes original Unix machine code, including the kernel and shell | The browser handles terminal input and output and transports RK05 disk words. |
 | FreeDOS | An 8086 interpreter runs FreeDOS, FreeCOM, and the bundled EVERYBIT emulator on the FieldCPU. | The browser handles keyboard input, text display, the real-time clock, and FAT12 floppy transfers. |

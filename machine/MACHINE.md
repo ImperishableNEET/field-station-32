@@ -27,6 +27,9 @@ coverage and mip selection retain their existing rules. The guest triangle
 command currently submits solid colors. The scene SDK provides texture data.
 Quake uses its own WASM perspective span renderer and submits finished
 indexed frames through the display device.
+[Descent](https://github.com/ImperishableNEET/fs32-descent) also renders in
+host WebAssembly. Its adapter reads the engine's VGA indices and six-bit DAC
+values and presents them through the 320 × 200 FS32 indexed display.
 
 ### Bounded scenery submission
 
