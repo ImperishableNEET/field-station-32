@@ -5,13 +5,14 @@
 const fieldCoverageRank = new Uint8Array([0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5]);
 
 class FieldRaster {
- constructor(width = 320, height = 240, surfaceTags = null) {
+ constructor(width = 320, height = 240, surfaceTags = null, depth16 = false) {
   if (!Number.isSafeInteger(width * height) || !Number.isInteger(width) || !Number.isInteger(height) ||
       width < 1 || height < 1) throw new RangeError('Invalid field raster dimensions');
   this.width = width;
   this.height = height;
   this.pixels = new Uint16Array(width * height);
-  this.depth = new Float32Array(width * height);
+  this.depth16 = depth16;
+  this.depth = depth16 ? new Uint16Array(width * height) : new Float32Array(width * height);
   this.surfaceTags = surfaceTags ?? new Uint8Array(Math.ceil(width*height/4));
   this.registers = new Uint32Array(12);
   this.boxRegisters = new Int32Array(7);
@@ -88,7 +89,8 @@ class FieldRaster {
    let blockStart=0, blockEnd=-1, uStart=0, vStart=0, uStep=0, vStep=0;
    for (let x = x0; x <= x1; x++, index++, ea += dxA, eb += dxB, ec += dxC) {
     if (ea < 0 || eb < 0 || ec < 0 || (ea === 0 && !includeA) || (eb === 0 && !includeB) || (ec === 0 && !includeC)) continue;
-    const z = Math.fround(za + eb * zb + ec * zc);
+    const q = za + eb * zb + ec * zc;
+    const z = this.depth16 ? Math.min(65535, Math.round(q * 65535)) : Math.fround(q);
     if (z < depth[index]) continue;
     if (coverage < 16 && fieldCoverageRank[(y & 3) * 4 + (x & 3)] >= coverage) continue;
     if (flat) {
@@ -127,10 +129,23 @@ class FieldRaster {
       } else {
        tx = Math.max(0, Math.min(tw - 1, tx)); ty = Math.max(0, Math.min(th - 1, ty));
       }
-      const t = ((th - 1 - ty) * tw + tx) * 4;
-      const coverage = texels[t + 3]; if (!coverage) continue;
-      red *= texels[t] / 255; green *= texels[t + 1] / 255; blue *= texels[t + 2] / 255;
-      alpha *= coverage / 255;
+      const sample = (th - 1 - ty) * tw + tx;
+      if (texture.native) {
+       let rgb;
+       if (texture.direct) {
+        rgb = texture.direct.getUint16(sample*2,true);
+       } else {
+        const packed = texture.indices[texture.bits===4 ? sample>>1 : sample];
+        const pen = texture.bits===4 ? (packed>>((sample&1)*4))&15 : packed;
+        rgb = texture.clut.getUint16(pen*2,true);
+       }
+       red *= ((rgb>>10)&31)/31; green *= ((rgb>>5)&31)/31; blue *= (rgb&31)/31;
+      } else {
+       const t = sample * 4;
+       const coverage = texels[t + 3]; if (!coverage) continue;
+       red *= texels[t] / 255; green *= texels[t + 1] / 255; blue *= texels[t + 2] / 255;
+       alpha *= coverage / 255;
+      }
       if (fog) {
        const f = haze + eb * hazeB + ec * hazeC;
        red += (fog.r - red) * f;
@@ -151,7 +166,7 @@ class FieldRaster {
      const shift=(index&3)*2,byte=index>>2;
      this.surfaceTags[byte]=(this.surfaceTags[byte]&~(3<<shift))|((surfaceTag&3)<<shift);
     }
-    if (waterDepth) waterDepth[index]=Math.max(waterDepth[index],Math.min(65535,Math.round(z*65535)));
+    if (waterDepth) waterDepth[index]=Math.max(waterDepth[index],Math.min(65535,Math.round(q*65535)));
    }
   }
  }
@@ -188,7 +203,7 @@ class FieldRaster {
    this.textureControl=value&1;
   } else if (offset === 0x204) {
    this.drawControl = value >>> 0;
-   this.triangle(this.vertex(0), this.vertex(4), this.vertex(8), null, (value & 255) / 255, !!(value & 256), null, false, value>>>9&3);
+   this.triangle(this.vertex(0), this.vertex(4), this.vertex(8), this.guestTexture ?? null, (value & 255) / 255, !!(value & 256), null, false, value>>>9&3);
   }
  }
 

@@ -49,7 +49,9 @@ _start:
     nop
     jal     n32_main
     nop
+    lui     $t0, 0x1f80
 6:
+    sw      $zero, 8($t0)       # Park after main returns.
     b       6b
     nop
     .size _start, . - _start

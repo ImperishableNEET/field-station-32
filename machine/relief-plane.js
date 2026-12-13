@@ -84,16 +84,16 @@ class FieldReliefPlane {
      b=b*(1-haze)+mist[2]*haze;
     }
     let color=((r+.5)<<10)|((g+.5)<<5)|(b+.5);
-    const q=1/viewZ;
+    const q=raster.depth16?Math.max(0,Math.min(65535,Math.round(65535/viewZ))):1/viewZ;
     if(step&&elevation<datum)color=quarterPen(color,wet);
     for(let y=line;y<bottom;y++){
      const at=y*width+2*col;
-     pixels[at]=pixels[at+1]=color;
-     depth[at]=depth[at+1]=q;
+     for(let x=at;x<at+2;x++)if(q>=depth[x]){
+      depth[x]=q;
+      pixels[x]=seam&&y===bottom-1?quarterPen(color,salt):color;
+     }
     }
     if(seam){
-     const at=(bottom-1)*width+2*col;
-     pixels[at]=pixels[at+1]=quarterPen(color,salt);
      this.crossings++;
     }
     this.covered+=2*(bottom-line);

@@ -388,7 +388,7 @@
   }
 
   shadeSpan(to,length,acceptMask,direct=false) {
-   const rows=direct?height:indexedHeight,pages=direct?this.banks:this.sheets;
+   const rows=direct?height:(this.indexedHeight??indexedHeight),pages=direct?this.banks:this.sheets;
    const target=pages[to>>>24&3],y=to>>>16&255,x=to<<16>>16;
    if(!target||y>=rows)return 0;
    const first=Math.max(0,x),last=Math.min(width,x+(length&511)),lut=this.shadeRGB;
@@ -409,7 +409,7 @@
 
   // Clip source and destination together. Coordinates pack page, row and signed X.
   span(op, from, to, length, ink, direct=false, mask=null) {
-   const pages=direct?this.banks:this.sheets, rows=direct?height:indexedHeight;
+   const pages=direct?this.banks:this.sheets, rows=direct?height:(this.indexedHeight??indexedHeight);
    const dstPage=to>>>24&3, srcPage=from>>>24&3;
    const dy=to>>>16&255, sy=from>>>16&255, dx=to<<16>>16, sx=from<<16>>16;
    const copy=op===2 || op===3;
@@ -487,8 +487,8 @@
     }
     // Center-sampled 5:6 line repeat preserves the 4:3 display aperture.
     for (let y=0, dst=0; y<height; y++, dst+=width) {
-     const row = indexedRows[y];
-     if (y && row === indexedRows[y-1]) rgba.copyWithin(dst, dst-width, dst);
+     const row = this.indexedHeight===height ? y*width : indexedRows[y];
+     if (this.indexedHeight!==height && y && row === indexedRows[y-1]) rgba.copyWithin(dst, dst-width, dst);
      else for (let x=0; x<width; x++) rgba[dst+x] = colors[src[row+x]];
     }
    } else if(this.transferEnabled) {
@@ -875,6 +875,8 @@
   }
  }
 
+ globalThis.FieldMixer = FieldMixer;
+ globalThis.FieldRoom = FieldRoom;
  globalThis.FieldDevices = FieldDevices;
  globalThis.FieldSpatialVoice = fieldSpatialVoice;
  if(typeof module!=='undefined'&&module.exports)module.exports={FieldRoom,FieldMixer,FieldStereoReply,fieldSpatialVoice};

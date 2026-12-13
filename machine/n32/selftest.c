@@ -35,10 +35,11 @@ void n32_main(void)
         return;
     }
 
+    uint32_t frame = n32_read(N32_FRAME_COUNTER);
     n32_enable_vblank();
     n32_wait_irq();
     if (n32_vblanks != 1 || n32_read(N32_IRQ_PENDING) != 0 ||
-        n32_read(N32_FRAME_COUNTER) != 1) {
+        n32_read(N32_FRAME_COUNTER) != frame + 1) {
         print(fail);
         return;
     }

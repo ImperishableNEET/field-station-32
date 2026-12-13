@@ -15,12 +15,19 @@ Zig’s bundled LLVM warns that MIPS I support is experimental. The compiler’s
 generated division checks are disabled because they use a later ISA’s trap
 instructions. C division still requires a nonzero divisor.
 
-The test starts the CPU at the cartridge header’s entry address with work RAM
-filled with nonzero bytes. It verifies the startup’s .data copy and .bss
-clear, C integer arithmetic, vblank sleep and wake, IRQ acknowledgement
-and exception return. Its small bus implements RAM, cartridge ROM and the
-MMIO registers needed by this test. Guest success is printed through the
+The test starts at the monitor's reset vector with work RAM filled with
+nonzero bytes. It verifies the original service card, empty-slot behavior and
+guest cartridge header validation, then boots the linked C cartridge on the
+same machine and video device used by the launcher. The cartridge checks its
+.data copy and .bss clear, C integer arithmetic, vblank sleep and wake, IRQ
+acknowledgement and exception return. Guest success is printed through the
 debug-character register.
+
+Use `python machine/build_monitor.py` to regenerate `machine/monitor.rom`.
+Use `python machine/build_cart.py program.elf` to validate and pack a linked
+N32 ELF as `program.n32`. Use
+`python machine/build_portable.py Field-Station-32.html --cartridge program.n32`
+to bundle that image in an offline launcher.
 
 `cartridge.ld` reserves the first 256 bytes of RAM for vectors and places
 code and constants in cartridge ROM. `crt0.S` enters `n32_main(void)`

@@ -1,0 +1,42 @@
+'use strict';
+const assert = require('node:assert/strict');
+require('./devices.js');
+const {N32Audio} = require('./n32-audio.js');
+const blocks = [];
+const pcm = new N32Audio((l,r) => blocks.push([l.slice(),r.slice()]));
+const ram = new Uint8Array(32), cart = new Uint8Array(64);
+const machine = {ram, cart, cpu:{cycles:0}};
+pcm.attach(machine);
+function reg(voice, index, value) { pcm.write(0x1000 + voice*64 + index*4, value); }
+function start(voice, base, frames, loop) {
+  const values = [base,frames,0,frames,65536,256,128,0,loop ? 3 : 1];
+  values.forEach((v,i)=>reg(voice,i,v));
+}
+new DataView(cart.buffer).setInt16(32,-16384,true);
+new DataView(cart.buffer).setInt16(34,8192,true);
+new DataView(ram.buffer).setInt16(8,4096,true);
+for (let i=0;i<24;i++) start(i,8,1,false);
+machine.cpu.cycles=768;
+assert.equal(pcm.read(0x1020),0);
+start(23,0x08000020,2,true);
+machine.cpu.cycles=3*768;
+reg(23,5,0);
+machine.cpu.cycles=564480;
+pcm.vblank();
+const [l,r]=blocks[0];
+assert.equal(l.length,735);
+assert.ok(l[0] > .99 && l[0] < 1);
+assert.deepEqual(Array.from(l.slice(1,4)),[-.5,.25,0]);
+assert.ok(r[0] > .99 && r[0] < 1);
+assert.deepEqual(Array.from(r.slice(1,5)),[-.25,.125,-.25,.125]);
+reg(23,8,0);
+assert.throws(()=>start(1,0x0800003e,2,false),/source/);
+assert.throws(()=>pcm.read(0x1024),/register/);
+start(0,8,1,true);
+reg(0,7,256);
+pcm.setRoom(0x150,0x1001);
+pcm.setRoom(0x154,255);
+machine.cpu.cycles += 564480;
+pcm.vblank();
+assert.ok(blocks[1][0].at(-1) > .125);
+console.log('N32 PCM: 24 slots, sample-clock writes, in-place ROM/RAM, loop, stereo and room return passed');
