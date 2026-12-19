@@ -82,3 +82,8 @@ node fs32-bad-apple/test_guest.cjs Calibration.fc32
 To run from source, serve this folder over HTTP and open `emulator.html`. Cartridge developers can start with the [machine reference](machine/MACHINE.md) and [contour register notes](machine/CONTOUR.md).
 
 The original Field Station 32 emulator, monitor, and cartridge tools are distributed under the [MIT License](LICENSE). The bundled interpreter and parser retain their [upstream licenses](machine/vendor/). Theseus Field Copy is a separate project with [its own terms](https://github.com/ImperishableNEET/theseus-field-copy#credits-and-licensing).
+
+
+## Related projects
+
+[Ultra Nintendo](https://imperishableneet.github.io/player-two-start-ultra-nintendo/) · [SNES-CD](https://imperishableneet.github.io/player-two-start-snes-cd/) · [Theseus Field Copy](https://imperishableneet.github.io/theseus-field-copy/)
